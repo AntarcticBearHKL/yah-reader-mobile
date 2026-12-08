@@ -55,6 +55,15 @@ export function segmentChapter(blocks: ChapterBlock[]): ChapterBlock[] {
   return result;
 }
 
+/**
+ * Anything shorter than this reads as a title / short line, not a paragraph
+ * worth another model call. At the default reader size this is roughly the
+ * point where a paragraph starts spanning three lines.
+ */
+export const SUMMARY_MIN_CHARS = 60;
+
 export function isSummaryTarget(block: ChapterBlock): boolean {
-  return block.type === 'p' && Boolean(block.text?.trim());
+  if (block.type !== 'p') return false;
+  const text = block.text?.replace(/\s+/g, '') ?? '';
+  return text.length >= SUMMARY_MIN_CHARS;
 }

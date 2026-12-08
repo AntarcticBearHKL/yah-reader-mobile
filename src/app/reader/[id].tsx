@@ -42,7 +42,7 @@ import { IconButton, SheetModal } from '@/components/ui';
 import { webReaderUrl } from '@/lib/chapter';
 import { dbDelete, dbGet, dbKeys, dbSet } from '@/lib/db';
 import { readImportedChapter } from '@/lib/import';
-import { segmentChapter } from '@/lib/segment';
+import { isSummaryTarget, segmentChapter } from '@/lib/segment';
 import {
   colors,
   fonts,
@@ -132,6 +132,7 @@ export default function ReaderScreen() {
   const [blockSummaries, setBlockSummaries] = useState<Record<string, BlockSummary>>({});
   const [chapterSummary, setChapterSummary] = useState<ChapterSummary | null>(null);
   const [expandedBlocks, setExpandedBlocks] = useState<Set<string>>(() => new Set());
+  const [chapterSummaryExpanded, setChapterSummaryExpanded] = useState(false);
   const [readUids, setReadUids] = useState<Set<number>>(() => new Set());
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const cache = useRef(new Map<number, ChapterContent>());
@@ -759,7 +760,7 @@ export default function ReaderScreen() {
     let alive = true;
     const chapterUid = content.chapterUid;
     const targets = content.blocks.filter(
-      (block) => block.type === 'p' && block.blockId
+      (block) => isSummaryTarget(block) && block.blockId
     );
     void Promise.all([
       dbGet<ChapterSummary>(`cs:${book.bookId}:${chapterUid}`),
@@ -789,6 +790,7 @@ export default function ReaderScreen() {
 
   useEffect(() => {
     setExpandedBlocks(new Set());
+    setChapterSummaryExpanded(false);
   }, [content?.chapterUid, aiMode]);
 
   const onScroll = (event: any) => {
@@ -984,7 +986,7 @@ export default function ReaderScreen() {
             ) : null}
             {chapterInRange ? (
               <Text style={[styles.aiModeHint, { color: palette.faint }]}>
-                每段先看摘要，点摘要展开原文。
+                每段只显示两行摘要，点摘要展开原文；少于 60 字的短段落直接保留原文。
               </Text>
             ) : (
               <View style={styles.aiRangeNotice}>
@@ -999,22 +1001,26 @@ export default function ReaderScreen() {
               </View>
             )}
             {chapterInRange && chapterSummary ? (
-              <View
+              <Pressable
+                onPress={() => setChapterSummaryExpanded((value) => !value)}
                 style={[
                   styles.chapterSummary,
                   { backgroundColor: palette.paper, borderColor: palette.line },
                 ]}>
-                <Text style={[styles.chapterSummaryText, { color: palette.soft }]}>
+                <View style={styles.chapterSummaryHead}>
+                  <Text style={[styles.chapterSummaryKicker, { color: colors.accentDeep }]}>
+                    本章概要
+                  </Text>
+                  <Text style={[styles.chapterSummaryAction, { color: palette.faint }]}>
+                    {chapterSummaryExpanded ? '收起' : '展开'}
+                  </Text>
+                </View>
+                <Text
+                  numberOfLines={chapterSummaryExpanded ? undefined : 2}
+                  style={[styles.chapterSummaryText, { color: palette.soft }]}>
                   {chapterSummary.overview}
                 </Text>
-                {chapterSummary.points.slice(0, 4).map((point, pointIndex) => (
-                  <Text
-                    key={`${pointIndex}-${point.slice(0, 8)}`}
-                    style={[styles.chapterSummaryPoint, { color: palette.soft }]}>
-                    · {point}
-                  </Text>
-                ))}
-              </View>
+              </Pressable>
             ) : null}
           </View>
         ) : null}
@@ -1133,7 +1139,7 @@ export default function ReaderScreen() {
                 tryRestorePosition();
               };
               const blockKey = block.blockId ?? String(blockIndex);
-              if (aiMode && chapterInRange) {
+              if (aiMode && chapterInRange && isSummaryTarget(block)) {
                 const summary = blockSummaries[blockKey];
                 const expanded = expandedBlocks.has(blockKey);
                 const toggleExpanded = () => {
@@ -1149,63 +1155,58 @@ export default function ReaderScreen() {
                     <Pressable
                       onPress={toggleExpanded}
                       style={({ pressed }) => [
-                        styles.aiBlockCard,
+                        styles.aiSummaryCard,
                         { backgroundColor: palette.paper, borderColor: palette.line },
                         pressed ? styles.pressed : null,
                       ]}>
-                      <View style={styles.aiBlockHead}>
-                        <Text style={[styles.aiBlockKicker, { color: colors.accentDeep }]}>
-                          AI 总结
-                        </Text>
-                        <Text style={[styles.aiBlockAction, { color: palette.faint }]}>
-                          {expanded ? '收起原文' : '展开原文'}
-                        </Text>
-                      </View>
-                      {summary ? (
-                        <>
-                          <Text style={[styles.aiBlockGist, { color: palette.soft }]}>
-                            {summary.gist}
-                          </Text>
-                          {summary.points.map((point, pointIndex) => (
-                            <Text
-                              key={`${pointIndex}-${point.slice(0, 8)}`}
-                              style={[styles.aiBlockPoint, { color: palette.soft }]}>
-                              · {point}
-                            </Text>
-                          ))}
-                        </>
-                      ) : (
-                        <Text style={[styles.aiBlockGist, { color: palette.faint }]}>
-                          尚未总结，点开可读原文。
-                        </Text>
-                      )}
+                      <View
+                        style={[
+                          styles.aiSummaryAccent,
+                          { backgroundColor: colors.accentLine },
+                        ]}
+                      />
+                      <Text
+                        numberOfLines={2}
+                        style={[
+                          styles.aiSummaryText,
+                          { color: summary ? palette.soft : palette.faint },
+                        ]}>
+                        {summary?.gist ?? '尚未总结，点开读原文。'}
+                      </Text>
                     </Pressable>
                     {expanded ? (
-                      settings.reader.textAlign === 'justify' ? (
-                        <JustifiedParagraph
-                          text={text}
-                          width={textWidth}
-                          textStyle={paragraphTextStyle}
-                          containerStyle={styles.aiOriginal}
-                          onLines={(lines) => {
-                            lineMetrics.current.set(blockIndex, lines);
-                            tryRestorePosition();
-                          }}
-                        />
-                      ) : (
-                        <Text
-                          onTextLayout={(event) => {
-                            lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
-                            tryRestorePosition();
-                          }}
-                          style={[
-                            paragraphTextStyle,
-                            styles.aiOriginal,
-                            { textAlign: settings.reader.textAlign },
-                          ]}>
-                          {text}
-                        </Text>
-                      )
+                      <>
+                        {settings.reader.textAlign === 'justify' ? (
+                          <JustifiedParagraph
+                            text={text}
+                            width={textWidth}
+                            textStyle={paragraphTextStyle}
+                            containerStyle={styles.aiOriginal}
+                            onLines={(lines) => {
+                              lineMetrics.current.set(blockIndex, lines);
+                              tryRestorePosition();
+                            }}
+                          />
+                        ) : (
+                          <Text
+                            onTextLayout={(event) => {
+                              lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
+                              tryRestorePosition();
+                            }}
+                            style={[
+                              paragraphTextStyle,
+                              styles.aiOriginal,
+                              { textAlign: settings.reader.textAlign },
+                            ]}>
+                            {text}
+                          </Text>
+                        )}
+                        <Pressable onPress={toggleExpanded} hitSlop={8}>
+                          <Text style={[styles.aiCollapse, { color: palette.faint }]}>
+                            收起原文
+                          </Text>
+                        </Pressable>
+                      </>
                     ) : null}
                   </View>
                 );
@@ -1665,51 +1666,53 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     gap: 6,
   },
+  chapterSummaryHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  chapterSummaryKicker: {
+    fontFamily: fonts.bold,
+    fontSize: 8.5,
+    letterSpacing: 1.1,
+  },
+  chapterSummaryAction: {
+    fontFamily: fonts.regular,
+    fontSize: 9,
+  },
   chapterSummaryText: {
     fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 21,
   },
-  chapterSummaryPoint: {
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    lineHeight: 18,
-  },
   aiBlock: {
     marginBottom: 14,
   },
-  aiBlockCard: {
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
-    gap: 5,
-  },
-  aiBlockHead: {
+  aiSummaryCard: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 2,
+    gap: 9,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
   },
-  aiBlockKicker: {
-    fontFamily: fonts.bold,
-    fontSize: 8.5,
-    letterSpacing: 1.2,
+  aiSummaryAccent: {
+    width: 2,
+    borderRadius: 1,
+    alignSelf: 'stretch',
   },
-  aiBlockAction: {
+  aiSummaryText: {
+    flex: 1,
     fontFamily: fonts.regular,
-    fontSize: 9,
+    fontSize: 13.5,
+    lineHeight: 20,
   },
-  aiBlockGist: {
+  aiCollapse: {
+    marginTop: 6,
     fontFamily: fonts.regular,
-    fontSize: 14,
-    lineHeight: 22,
-  },
-  aiBlockPoint: {
-    fontFamily: fonts.regular,
-    fontSize: 11.5,
-    lineHeight: 18,
+    fontSize: 9.5,
+    letterSpacing: 0.3,
   },
   aiOriginal: {
     marginTop: 9,

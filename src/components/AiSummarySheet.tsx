@@ -56,11 +56,6 @@ export function AiSummarySheet({
   const selected = chapters.slice(startIndex, startIndex + count);
   const first = selected[0];
   const last = selected[selected.length - 1];
-  const estimate = useMemo(() => {
-    const words = selected.reduce((sum, chapter) => sum + (chapter.wordCount ?? 0), 0);
-    const estimated = words > 0 ? Math.ceil(words / 450) : 0;
-    return maxBlocks > 0 ? Math.min(estimated, maxBlocks) : estimated;
-  }, [maxBlocks, selected]);
   const running = aiSummary.running && aiSummary.bookId === bookId;
   const hasKey = settings.llm.hasApiKey;
 
@@ -92,7 +87,7 @@ export function AiSummarySheet({
           <Text style={styles.kicker}>AI 总结阅读</Text>
         </View>
         <Text style={styles.description}>
-          只总结你选定的范围。开始前不会调用模型；生成后正文默认收起，只显示每段摘要，点摘要再看原文。
+          只总结你选定的范围。开始前不会调用模型；生成后每段只显示两行摘要，点摘要展开原文。少于 60 字的短段落保留原文，不生成总结。
         </Text>
 
         <SectionLabel>总结范围</SectionLabel>
@@ -142,7 +137,7 @@ export function AiSummarySheet({
           ))}
         </View>
         <Text style={styles.estimate}>
-          约 {estimate || '—'} 段 · {count} 章 · 开始后可在阅读器里取消
+          只统计 60 字以上的段落 · {count} 章 · 开始后可在阅读器里取消
         </Text>
 
         <Pressable
@@ -223,7 +218,7 @@ export function AiSummarySheet({
           <Text style={styles.startText}>{running ? '正在总结…' : '开始总结'}</Text>
         </Pressable>
         <Text style={styles.footnote}>
-          一个自然段只保留一条总结；重新生成会覆盖旧结果。总结只覆盖你确认的章节和段数。
+          一个自然段只保留一条总结；少于 60 字的短段落不生成。重新生成会覆盖旧结果，总结只覆盖你确认的章节和段数。
         </Text>
       </ScrollView>
     </SheetModal>

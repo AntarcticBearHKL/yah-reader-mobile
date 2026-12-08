@@ -1647,7 +1647,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 blockId: block.blockId as string,
                 blockHash: block.blockHash,
                 gist: draft.gist,
-                points: draft.points,
                 updatedAt: Date.now(),
               };
               await dbSet(
@@ -1695,7 +1694,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
               summaries.push({
                 blockId: saved.blockId,
                 gist: saved.gist,
-                points: saved.points,
               });
             }
           }
@@ -1709,7 +1707,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
               );
               const chapterSummary: ChapterSummary = {
                 overview: result.overview,
-                points: result.points,
                 updatedAt: Date.now(),
               };
               await dbSet(`cs:${bookId}:${chapter.chapterUid}`, chapterSummary);

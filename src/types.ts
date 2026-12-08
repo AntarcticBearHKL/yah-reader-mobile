@@ -86,13 +86,11 @@ export interface BlockSummary {
   blockId: string;
   blockHash: string;
   gist: string;
-  points: string[];
   updatedAt: number;
 }
 
 export interface ChapterSummary {
   overview: string;
-  points: string[];
   updatedAt: number;
 }
 
