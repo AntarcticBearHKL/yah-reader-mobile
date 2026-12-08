@@ -128,12 +128,14 @@ export default function ReaderScreen() {
   const [dockHidden, setDockHidden] = useState(false);
   const [aiMode, setAiMode] = useState(false);
   const [aiSheetOpen, setAiSheetOpen] = useState(false);
+  const [aiWholeBook, setAiWholeBook] = useState(false);
   const [aiRange, setAiRange] = useState<{ start?: number; end?: number }>({});
   const [blockSummaries, setBlockSummaries] = useState<Record<string, BlockSummary>>({});
   const [chapterSummary, setChapterSummary] = useState<ChapterSummary | null>(null);
   const [expandedBlocks, setExpandedBlocks] = useState<Set<string>>(() => new Set());
   const [readUids, setReadUids] = useState<Set<number>>(() => new Set());
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
+  const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
   const cache = useRef(new Map<number, ChapterContent>());
   const prefetching = useRef(new Set<number>());
   const scrollRef = useRef<any>(null);
@@ -263,23 +265,38 @@ export default function ReaderScreen() {
     let alive = true;
     const bookId = book.bookId;
     const prefix = `chapter:${bookId}:`;
-    void Promise.all([dbGet<number[]>(`read:${bookId}`), dbKeys(prefix)]).then(
-      ([read, keys]) => {
-        if (!alive) return;
-        setReadUids(new Set(read ?? []));
-        const downloaded = new Set<number>();
-        for (const key of keys) {
-          const value = Number(key.slice(prefix.length));
-          if (Number.isFinite(value)) downloaded.add(value);
-        }
-        for (const value of cache.current.keys()) downloaded.add(value);
-        setDownloadedUids(downloaded);
+    const summaryPrefix = `cs:${bookId}:`;
+    void Promise.all([
+      dbGet<number[]>(`read:${bookId}`),
+      dbKeys(prefix),
+      dbKeys(summaryPrefix),
+    ]).then(([read, keys, summaryKeys]) => {
+      if (!alive) return;
+      setReadUids(new Set(read ?? []));
+      const downloaded = new Set<number>();
+      for (const key of keys) {
+        const value = Number(key.slice(prefix.length));
+        if (Number.isFinite(value)) downloaded.add(value);
       }
-    );
+      for (const value of cache.current.keys()) downloaded.add(value);
+      setDownloadedUids(downloaded);
+      const summarized = new Set<number>();
+      for (const key of summaryKeys) {
+        const value = Number(key.slice(summaryPrefix.length));
+        if (Number.isFinite(value)) summarized.add(value);
+      }
+      setSummarizedUids(summarized);
+    });
     return () => {
       alive = false;
     };
-  }, [book?.bookId, preloadState?.done, tocOpen]);
+  }, [
+    book?.bookId,
+    preloadState?.done,
+    tocOpen,
+    aiSummary.doneChapters,
+    aiSummary.running,
+  ]);
 
   const persistPositionNow = useCallback(() => {
     if (positionSaveTimer.current) {
@@ -1297,7 +1314,10 @@ export default function ReaderScreen() {
             />
             <IconButton
               icon={Wand2}
-              onPress={() => setAiSheetOpen(true)}
+              onPress={() => {
+                setAiWholeBook(false);
+                setAiSheetOpen(true);
+              }}
               color={aiMode ? colors.accentDeep : palette.text}
               size={20}
               style={styles.dockButton}
@@ -1349,6 +1369,50 @@ export default function ReaderScreen() {
         padded={false}
         showGrabber={false}>
         <View style={styles.toc}>
+          <View style={styles.tocActions}>
+            {!book.imported ? (
+              <Pressable
+                onPress={() => {
+                  if (preloading) {
+                    cancelPreload();
+                  } else {
+                    void preloadBook(book.bookId);
+                  }
+                }}
+                style={({ pressed }) => [
+                  styles.tocAction,
+                  pressed ? styles.pressed : null,
+                ]}>
+                {preloading ? (
+                  <ActivityIndicator size="small" color={colors.accentDeep} />
+                ) : (
+                  <Download size={13} color={colors.accentDeep} strokeWidth={1.9} />
+                )}
+                <Text style={styles.tocActionText}>
+                  {preloading
+                    ? `取消下载 ${preloadState?.done ?? 0}/${preloadState?.total ?? chapters.length}`
+                    : '下载全书'}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => {
+                setTocOpen(false);
+                setAiWholeBook(true);
+                setAiSheetOpen(true);
+              }}
+              style={({ pressed }) => [
+                styles.tocAction,
+                pressed ? styles.pressed : null,
+              ]}>
+              <Sparkles size={13} color={colors.accentDeep} strokeWidth={1.9} />
+              <Text style={styles.tocActionText}>
+                {aiSummary.running && aiSummary.bookId === book.bookId
+                  ? `摘要中 ${aiSummary.doneChapters}/${aiSummary.totalChapters}`
+                  : '摘要全书'}
+              </Text>
+            </Pressable>
+          </View>
           <View style={styles.tocSearch}>
             <Search size={14} color={colors.faint} strokeWidth={1.8} />
             <TextInput
@@ -1374,6 +1438,7 @@ export default function ReaderScreen() {
               const read =
                 active || readBefore.has(item.chapterUid) || readUids.has(item.chapterUid);
               const downloaded = book.imported || downloadedUids.has(item.chapterUid);
+              const summarized = summarizedUids.has(item.chapterUid);
               const level = Math.max(1, Math.min(4, item.level || 1));
               const titleSize =
                 level === 1 ? 14.5 : Math.max(12.5, 13.5 - (level - 2) * 0.6);
@@ -1445,6 +1510,14 @@ export default function ReaderScreen() {
                         ]}>
                         {downloaded ? '已下载' : '未下载'}
                       </Text>
+                      <View style={styles.tocMetaDot} />
+                      <Text
+                        style={[
+                          styles.tocMetaText,
+                          summarized ? styles.tocMetaSummarized : null,
+                        ]}>
+                        {summarized ? '已摘要' : '未摘要'}
+                      </Text>
                     </View>
                   </View>
                 </Pressable>
@@ -1461,6 +1534,8 @@ export default function ReaderScreen() {
         chapters={chapters}
         currentChapterUid={uid}
         modeEnabled={aiMode}
+        wholeBook={aiWholeBook}
+        imported={book.imported}
         onStarted={(range) => {
           setAiMode(true);
           setAiRange(range);
@@ -1679,6 +1754,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.three,
     paddingTop: 18,
   },
+  tocActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  tocAction: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.accentLine,
+    backgroundColor: colors.panel,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  tocActionText: {
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+    fontSize: 10,
+  },
   tocSearch: {
     minHeight: 40,
     borderRadius: 20,
@@ -1762,6 +1859,9 @@ const styles = StyleSheet.create({
   },
   tocMetaDownloaded: {
     color: colors.toolResult,
+  },
+  tocMetaSummarized: {
+    color: colors.accentDeep,
   },
   tocMetaDot: {
     width: 3,

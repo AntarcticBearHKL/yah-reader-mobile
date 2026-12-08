@@ -89,6 +89,7 @@ export interface AgentRunOptions {
   shelf: Book[];
   onUpdate: (message: AgentMessage) => void;
   onPhase: (phase: 'thinking' | 'tools' | 'writing' | 'done' | 'error') => void;
+  onUsage?: (usage: unknown) => void | Promise<void>;
 }
 
 interface AgentRunInternal extends AgentRunOptions {
@@ -404,6 +405,7 @@ export class AgentRunner {
       stepDebug.responseTruncated = response.truncated;
       stepDebug.usage = result.usage;
       lastUsage = result.usage;
+      await options.onUsage?.(result.usage);
       content = result.content.trim();
       if (!result.toolCalls.length) {
         assistant.debug = debug;

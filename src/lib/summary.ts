@@ -10,6 +10,16 @@ export interface ChapterSummaryDraft {
   overview: string;
 }
 
+export interface BlockSummaryResult {
+  drafts: BlockSummaryDraft[];
+  usage?: unknown;
+}
+
+export interface ChapterSummaryResult {
+  draft: ChapterSummaryDraft;
+  usage?: unknown;
+}
+
 const BLOCK_SYSTEM_PROMPT = `你是阅读助手。为输入里的每个自然段写一条中文摘要。
 
 只输出 JSON 数组，不要 Markdown，不要代码块：
@@ -85,9 +95,9 @@ export async function summarizeBlocksWithLlm(
   blocks: Array<{ blockId: string; text: string }>,
   settings: LlmSettings,
   apiKey: string
-): Promise<BlockSummaryDraft[]> {
+): Promise<BlockSummaryResult> {
   if (!apiKey.trim()) throw new Error('没有配置模型 API Key');
-  if (!blocks.length) return [];
+  if (!blocks.length) return { drafts: [] };
   const payload = blocks.map((block) => ({
     id: block.blockId,
     text: block.text.slice(0, 1800),
@@ -103,12 +113,15 @@ export async function summarizeBlocksWithLlm(
     : parsed && typeof parsed === 'object'
       ? [parsed]
       : [];
-  return items
-    .map((item) => ({
-      blockId: String(item?.id ?? ''),
-      gist: cleanSummaryText(item?.gist),
-    }))
-    .filter((item) => item.blockId && item.gist);
+  return {
+    drafts: items
+      .map((item) => ({
+        blockId: String(item?.id ?? ''),
+        gist: cleanSummaryText(item?.gist),
+      }))
+      .filter((item) => item.blockId && item.gist),
+    usage: result.usage,
+  };
 }
 
 export async function summarizeChapterWithLlm(
@@ -116,7 +129,7 @@ export async function summarizeChapterWithLlm(
   summaries: BlockSummaryDraft[],
   settings: LlmSettings,
   apiKey: string
-): Promise<ChapterSummaryDraft> {
+): Promise<ChapterSummaryResult> {
   if (!apiKey.trim()) throw new Error('没有配置模型 API Key');
   const payload = {
     title,
@@ -132,6 +145,9 @@ export async function summarizeChapterWithLlm(
   const result = await chat(summarySettings(settings), apiKey, messages, []);
   const parsed = parseJson<any>(result.content);
   return {
-    overview: cleanSummaryText(parsed?.overview),
+    draft: {
+      overview: cleanSummaryText(parsed?.overview),
+    },
+    usage: result.usage,
   };
 }

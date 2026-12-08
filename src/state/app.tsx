@@ -16,7 +16,7 @@ import {
 import WebViewHost from '@/components/WebViewHost';
 import type { WebViewHostHandle } from '@/lib/bridge';
 import { ORIGIN } from '@/lib/constants';
-import { dbDelete, dbDeletePrefix, dbGet, dbSet } from '@/lib/db';
+import { dbDelete, dbDeletePrefix, dbGet, dbKeys, dbSet } from '@/lib/db';
 import {
   getImportMeta,
   importBookText,
@@ -27,12 +27,19 @@ import { deleteFontFile } from '@/lib/googleFonts';
 import { startLoginKeepAlive, stopLoginKeepAlive } from '@/lib/keepAlive';
 import { isReading } from '@/lib/format';
 import { AgentRunner } from '@/lib/agent';
+import { downloadedChapterUids } from '@/lib/chapterCache';
 import { isSummaryTarget, segmentChapter } from '@/lib/segment';
 import {
   summarizeBlocksWithLlm,
   summarizeChapterWithLlm,
   type BlockSummaryDraft,
 } from '@/lib/summary';
+import {
+  addUsage,
+  readBookUsage,
+  type BookUsage,
+  type UsageScope,
+} from '@/lib/usage';
 import type { QrLoginPoll, QrLoginSession } from '@/lib/qrLogin';
 import {
   checkQrLoginOnce,
@@ -219,6 +226,8 @@ interface AppContextValue {
     running: boolean;
   } | null;
   aiSummary: AiSummaryState;
+  usageVersion: number;
+  getBookUsage(bookId: string): Promise<BookUsage>;
   startAiSummary(
     bookId: string,
     startChapterUid: number,
@@ -380,6 +389,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     doneBlocks: 0,
     failedBlocks: 0,
   });
+  const [usageVersion, setUsageVersion] = useState(0);
   const aiRunningRef = useRef(false);
   const aiCancelRef = useRef(false);
   const [agent, setAgentState] = useState<AgentState>(EMPTY_AGENT);
@@ -413,6 +423,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     detailRef.current = value;
     setDetailState(value);
   }, []);
+
+  const recordUsage = useCallback(
+    async (scope: UsageScope, bookId: string, usage: unknown) => {
+      const next = await addUsage(scope, bookId, usage);
+      if (next) setUsageVersion((value) => value + 1);
+      return next;
+    },
+    []
+  );
+
+  const getBookUsage = useCallback(
+    (bookId: string) => readBookUsage(bookId),
+    []
+  );
 
   const setAgent = useCallback((value: AgentState | ((previous: AgentState) => AgentState)) => {
     setAgentState((previous) => {
@@ -1497,14 +1521,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!detail?.chapters.length) {
         setAiSummary((previous) => ({
           ...previous,
+          bookId,
           running: false,
           error: '这本书还没有目录，无法开始 AI 总结。',
         }));
         return;
       }
+      if (!detail.book.imported) {
+        const downloaded = await downloadedChapterUids(bookId);
+        const missing = detail.chapters.filter(
+          (chapter) => !downloaded.has(chapter.chapterUid)
+        );
+        if (missing.length) {
+          setAiSummary((previous) => ({
+            ...previous,
+            bookId,
+            running: false,
+            error: `还有 ${missing.length} 章未下载，请先点「下载全书」，完成后再开始总结。`,
+          }));
+          return;
+        }
+      }
       if (!apiKey) {
         setAiSummary((previous) => ({
           ...previous,
+          bookId,
           running: false,
           error: '没有配置模型 API Key。',
         }));
@@ -1517,7 +1558,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
       const selected = detail.chapters.slice(
         startIndex,
-        startIndex + Math.max(1, Math.min(20, chapterCount))
+        startIndex + Math.max(1, Math.min(detail.chapters.length, chapterCount))
       );
       if (!selected.length) return;
 
@@ -1627,7 +1668,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const runBatch = async (batch: ChapterBlock[]): Promise<void> => {
           if (!batch.length || aiCancelRef.current) return;
           try {
-            const drafts = await summarizeBlocksWithLlm(
+            const result = await summarizeBlocksWithLlm(
               batch.map((block) => ({
                 blockId: block.blockId as string,
                 text: block.text ?? '',
@@ -1635,6 +1676,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               settingsRef.current.llm,
               apiKey
             );
+            await recordUsage('summary', bookId, result.usage);
+            const drafts = result.drafts;
             const byId = new Map(drafts.map((draft) => [draft.blockId, draft]));
             const missingDrafts: ChapterBlock[] = [];
             for (const block of batch) {
@@ -1684,34 +1727,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
 
         if (!aiCancelRef.current) {
-          const summaries: BlockSummaryDraft[] = [];
-          for (const block of targets) {
-            if (!block.blockId) continue;
-            const saved = await dbGet<BlockSummary>(
-              `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
-            );
-            if (saved && saved.blockHash === block.blockHash && saved.gist) {
-              summaries.push({
-                blockId: saved.blockId,
-                gist: saved.gist,
-              });
-            }
-          }
-          if (summaries.length) {
-            try {
-              const result = await summarizeChapterWithLlm(
-                chapter.title,
-                summaries,
-                settingsRef.current.llm,
-                apiKey
+          const existingChapter = regenerate
+            ? null
+            : await dbGet<ChapterSummary>(`cs:${bookId}:${chapter.chapterUid}`);
+          if (regenerate || !existingChapter?.overview || missing.length > 0) {
+            const summaries: BlockSummaryDraft[] = [];
+            for (const block of targets) {
+              if (!block.blockId) continue;
+              const saved = await dbGet<BlockSummary>(
+                `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
               );
-              const chapterSummary: ChapterSummary = {
-                overview: result.overview,
-                updatedAt: Date.now(),
-              };
-              await dbSet(`cs:${bookId}:${chapter.chapterUid}`, chapterSummary);
-            } catch {
-              failedBlocks += 1;
+              if (saved && saved.blockHash === block.blockHash && saved.gist) {
+                summaries.push({
+                  blockId: saved.blockId,
+                  gist: saved.gist,
+                });
+              }
+            }
+            if (summaries.length) {
+              try {
+                const result = await summarizeChapterWithLlm(
+                  chapter.title,
+                  summaries,
+                  settingsRef.current.llm,
+                  apiKey
+                );
+                await recordUsage('summary', bookId, result.usage);
+                const chapterSummary: ChapterSummary = {
+                  overview: result.draft.overview,
+                  updatedAt: Date.now(),
+                };
+                await dbSet(`cs:${bookId}:${chapter.chapterUid}`, chapterSummary);
+              } catch {
+                failedBlocks += 1;
+              }
             }
           }
         }
@@ -1736,7 +1785,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : undefined,
       }));
     },
-    [getChapter, loadBook]
+    [getChapter, loadBook, recordUsage]
   );
 
   const preloadBook = useCallback(
@@ -1747,46 +1796,56 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const currentIndex = detail.chapters.findIndex(
         (chapter) => chapter.chapterUid === detail.progress?.chapterUid
       );
-      const chapters =
+      const ordered =
         currentIndex > 0
           ? [
               ...detail.chapters.slice(currentIndex),
               ...detail.chapters.slice(0, currentIndex),
             ]
           : detail.chapters;
-      preloadRef.current = { bookId, active: true };
+      const downloaded = await downloadedChapterUids(bookId);
+      const pending = ordered.filter(
+        (chapter) => !downloaded.has(chapter.chapterUid)
+      );
+      const total = detail.chapters.length;
+      let done = total - pending.length;
+      preloadRef.current = { bookId, active: pending.length > 0 };
       setPreloadState({
         bookId,
-        done: 0,
-        total: chapters.length,
-        running: true,
+        done,
+        total,
+        running: pending.length > 0,
       });
+      if (!pending.length) return;
       let cursor = 0;
-      let done = 0;
       const run = async () => {
         while (preloadRef.current.active && preloadRef.current.bookId === bookId) {
           const index = cursor;
           cursor += 1;
-          if (index >= chapters.length) return;
-          const chapter = chapters[index];
+          if (index >= pending.length) return;
+          const chapter = pending[index];
           try {
             await getChapter(bookId, chapter.chapterUid, book.readerLink);
+            done += 1;
+            setPreloadState((previous) =>
+              previous && previous.bookId === bookId
+                ? { ...previous, done }
+                : previous
+            );
           } catch {
-            // Keep going; the reader can retry a failed chapter.
+            // Keep going; a failed chapter stays pending for the next run.
           }
-          done += 1;
-          setPreloadState((previous) =>
-            previous && previous.bookId === bookId
-              ? { ...previous, done }
-              : previous
-          );
           await delay(450);
         }
       };
       await Promise.all([run(), run()]);
+      const finalDownloaded = await downloadedChapterUids(bookId);
+      done = detail.chapters.filter((chapter) =>
+        finalDownloaded.has(chapter.chapterUid)
+      ).length;
       setPreloadState((previous) =>
         previous && previous.bookId === bookId
-          ? { ...previous, running: false }
+          ? { ...previous, done, running: false }
           : previous
       );
     },
@@ -2148,6 +2207,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           shelf: shelfRef.current?.books ?? [],
           onUpdate,
           onPhase,
+          onUsage: async (usage) => {
+            await recordUsage('chat', bookId, usage);
+          },
         });
         setAgent((previous) => {
           const messages = mergeMessage(previous.messages, final);
@@ -2168,7 +2230,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
     },
-    [loadBook, runner, setAgent]
+    [loadBook, runner, setAgent, recordUsage]
   );
 
   const startCoReading = useCallback(
@@ -2227,6 +2289,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       readingSync,
       preloadState,
       aiSummary,
+      usageVersion,
+      getBookUsage,
       startAiSummary,
       cancelAiSummary,
       login,
@@ -2271,6 +2335,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       agentBook,
       agentOpen,
       aiSummary,
+      usageVersion,
+      getBookUsage,
       appendLoginDebug,
       ask,
       checking,

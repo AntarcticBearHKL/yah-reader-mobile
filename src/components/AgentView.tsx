@@ -16,6 +16,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors, fonts, spacing } from '@/lib/theme';
+import { formatCostCny } from '@/lib/usage';
 import { useApp } from '@/state/app';
 import { AgentDebugView } from './AgentDebugView';
 import { Cover } from './Cover';
@@ -32,10 +33,13 @@ export function AgentView() {
     startCoReading,
     clearChat,
     settings,
+    getBookUsage,
+    usageVersion,
   } = useApp();
   const router = useRouter();
   const [draft, setDraft] = useState('');
   const [debugId, setDebugId] = useState<string | null>(null);
+  const [chatSpent, setChatSpent] = useState(0);
   const scrollRef = useRef<any>(null);
   const insets = useSafeAreaInsets();
 
@@ -64,6 +68,20 @@ export function AgentView() {
     });
     return () => subscription.remove();
   }, [debugId]);
+
+  useEffect(() => {
+    if (!agentBook) {
+      setChatSpent(0);
+      return;
+    }
+    let alive = true;
+    void getBookUsage(agentBook.bookId).then((usage) => {
+      if (alive) setChatSpent(usage.chat.costCny);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [agentBook?.bookId, usageVersion, getBookUsage]);
 
   const debugMessage = debugId
     ? agent.messages.find((message) => message.id === debugId) ?? null
@@ -106,7 +124,9 @@ export function AgentView() {
       <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
         <IconButton icon={ArrowLeft} onPress={goBack} color={colors.textSoft} size={20} />
         <View style={styles.headerText}>
-          <Text style={styles.headerKicker}>共读</Text>
+          <Text style={styles.headerKicker}>
+            共读 · 聊天 {formatCostCny(chatSpent)}
+          </Text>
           <Text style={styles.headerTitle} numberOfLines={1}>
             {agentBook?.title ?? '选择一本书'}
           </Text>

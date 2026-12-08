@@ -1,5 +1,5 @@
 import { Minus, Plus, Sparkles } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -10,7 +10,9 @@ import {
 } from 'react-native';
 
 import { dbSet } from '@/lib/db';
+import { downloadedChapterUids } from '@/lib/chapterCache';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
+import { formatCostCny } from '@/lib/usage';
 import { useApp } from '@/state/app';
 import type { Chapter } from '@/types';
 import { Chip, IconButton, SectionLabel, SheetModal } from './ui';
@@ -31,6 +33,8 @@ export function AiSummarySheet({
   onStarted,
   onExitMode,
   modeEnabled,
+  wholeBook,
+  imported,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -40,34 +44,102 @@ export function AiSummarySheet({
   onStarted?: (range: { start: number; end: number }) => void;
   onExitMode?: () => void;
   modeEnabled?: boolean;
+  wholeBook?: boolean;
+  imported?: boolean;
 }) {
-  const { aiSummary, startAiSummary, cancelAiSummary, settings } = useApp();
+  const {
+    aiSummary,
+    startAiSummary,
+    cancelAiSummary,
+    settings,
+    getBookUsage,
+    usageVersion,
+    preloadState,
+  } = useApp();
   const { height } = useWindowDimensions();
   const [chapterCount, setChapterCount] = useState(1);
   const [maxBlocks, setMaxBlocks] = useState(200);
   const [regenerate, setRegenerate] = useState(false);
+  const [summarySpent, setSummarySpent] = useState(0);
+  const [downloadReady, setDownloadReady] = useState(false);
+  const [downloadChecked, setDownloadChecked] = useState(false);
+  const [missingDownloads, setMissingDownloads] = useState(0);
 
   const startIndex = useMemo(() => {
+    if (wholeBook) return 0;
     const index = chapters.findIndex((chapter) => chapter.chapterUid === currentChapterUid);
     return index >= 0 ? index : 0;
-  }, [chapters, currentChapterUid]);
-  const maxCount = Math.max(1, Math.min(10, chapters.length - startIndex));
-  const count = Math.min(chapterCount, maxCount);
-  const selected = chapters.slice(startIndex, startIndex + count);
+  }, [chapters, currentChapterUid, wholeBook]);
+  const maxCount = wholeBook
+    ? chapters.length
+    : Math.max(1, Math.min(10, chapters.length - startIndex));
+  const count = wholeBook ? chapters.length : Math.min(chapterCount, maxCount);
+  const selected = wholeBook
+    ? chapters
+    : chapters.slice(startIndex, startIndex + count);
   const first = selected[0];
   const last = selected[selected.length - 1];
   const running = aiSummary.running && aiSummary.bookId === bookId;
+  const busy = aiSummary.running;
   const hasKey = settings.llm.hasApiKey;
 
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    void getBookUsage(bookId).then((usage) => {
+      if (alive) setSummarySpent(usage.summary.costCny);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [visible, bookId, usageVersion, getBookUsage]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (imported) {
+      setDownloadReady(chapters.length > 0);
+      setDownloadChecked(true);
+      setMissingDownloads(0);
+      return;
+    }
+    let alive = true;
+    setDownloadChecked(false);
+    void downloadedChapterUids(bookId).then((downloaded) => {
+      if (!alive) return;
+      const missing = chapters.filter(
+        (chapter) => !downloaded.has(chapter.chapterUid)
+      ).length;
+      setMissingDownloads(missing);
+      setDownloadReady(chapters.length > 0 && missing === 0);
+      setDownloadChecked(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [
+    visible,
+    bookId,
+    imported,
+    chapters,
+    preloadState?.done,
+    preloadState?.running,
+  ]);
+
   const start = async () => {
-    if (running || !first || !last) return;
+    if (busy || !downloadReady || !first || !last) return;
     await dbSet(`ai:${bookId}`, {
       enabled: true,
       startChapterUid: first.chapterUid,
       endChapterUid: last.chapterUid,
       updatedAt: Date.now(),
     });
-    void startAiSummary(bookId, first.chapterUid, count, maxBlocks, regenerate);
+    void startAiSummary(
+      bookId,
+      first.chapterUid,
+      count,
+      wholeBook ? 0 : maxBlocks,
+      regenerate
+    );
     onStarted?.({ start: first.chapterUid, end: last.chapterUid });
     onClose();
   };
@@ -84,60 +156,87 @@ export function AiSummarySheet({
         showsVerticalScrollIndicator={false}>
         <View style={styles.kickerRow}>
           <Sparkles size={14} color={colors.accentDeep} strokeWidth={1.9} />
-          <Text style={styles.kicker}>AI 总结阅读</Text>
+          <Text style={styles.kicker}>{wholeBook ? 'AI 总结全书' : 'AI 总结阅读'}</Text>
         </View>
         <Text style={styles.description}>
-          只总结你选定的范围。开始前不会调用模型；生成后摘要直接排进正文，和原文同一版式，左侧有一条细线标记。点摘要段落可换成原文，再点回摘要。少于 60 字的短段落保留原文，不生成总结。
+          {wholeBook
+            ? '从第 1 章到最后一章。开始前不会调用模型；已经总结过的段落会跳过，章概要会重新生成。摘要直接排进正文，左侧有一条细线标记。'
+            : '只总结你选定的范围。开始前不会调用模型；生成后摘要直接排进正文，和原文同一版式，左侧有一条细线标记。点摘要段落可换成原文，再点回摘要。少于 60 字的短段落保留原文，不生成总结。'}
         </Text>
 
         <SectionLabel>总结范围</SectionLabel>
         <View style={styles.rangeCard}>
-          <View style={styles.rangeRow}>
-            <Text style={styles.rangeLabel}>从</Text>
-            <Text style={styles.rangeTitle} numberOfLines={1}>
-              {first?.title ?? '当前章节'}
-            </Text>
-          </View>
-          <View style={styles.rangeRow}>
-            <Text style={styles.rangeLabel}>到</Text>
-            <Text style={styles.rangeTitle} numberOfLines={1}>
-              {last?.title ?? '当前章节'}
-            </Text>
-          </View>
-          <View style={styles.stepperRow}>
-            <Text style={styles.stepperLabel}>连续章节</Text>
-            <IconButton
-              icon={Minus}
-              size={15}
-              color={colors.dim}
-              disabled={count <= 1}
-              onPress={() => setChapterCount((value) => Math.max(1, value - 1))}
-            />
-            <Text style={styles.stepperValue}>{count}</Text>
-            <IconButton
-              icon={Plus}
-              size={15}
-              color={colors.dim}
-              disabled={count >= maxCount}
-              onPress={() => setChapterCount((value) => Math.min(maxCount, value + 1))}
-            />
-            <Text style={styles.stepperHint}>最多 10 章</Text>
-          </View>
+          {wholeBook ? (
+            <>
+              <View style={styles.rangeRow}>
+                <Text style={styles.rangeLabel}>全书</Text>
+                <Text style={styles.rangeTitle} numberOfLines={1}>
+                  {chapters.length} 章 · {first?.title ?? '第一章'} → {last?.title ?? '最后一章'}
+                </Text>
+              </View>
+              <Text style={styles.rangeHint}>
+                已总结的段落会跳过；重新生成开关可覆盖旧摘要。
+              </Text>
+            </>
+          ) : (
+            <>
+              <View style={styles.rangeRow}>
+                <Text style={styles.rangeLabel}>从</Text>
+                <Text style={styles.rangeTitle} numberOfLines={1}>
+                  {first?.title ?? '当前章节'}
+                </Text>
+              </View>
+              <View style={styles.rangeRow}>
+                <Text style={styles.rangeLabel}>到</Text>
+                <Text style={styles.rangeTitle} numberOfLines={1}>
+                  {last?.title ?? '当前章节'}
+                </Text>
+              </View>
+              <View style={styles.stepperRow}>
+                <Text style={styles.stepperLabel}>连续章节</Text>
+                <IconButton
+                  icon={Minus}
+                  size={15}
+                  color={colors.dim}
+                  disabled={count <= 1}
+                  onPress={() => setChapterCount((value) => Math.max(1, value - 1))}
+                />
+                <Text style={styles.stepperValue}>{count}</Text>
+                <IconButton
+                  icon={Plus}
+                  size={15}
+                  color={colors.dim}
+                  disabled={count >= maxCount}
+                  onPress={() => setChapterCount((value) => Math.min(maxCount, value + 1))}
+                />
+                <Text style={styles.stepperHint}>最多 10 章</Text>
+              </View>
+            </>
+          )}
         </View>
 
-        <SectionLabel>最多总结多少段</SectionLabel>
-        <View style={styles.chips}>
-          {MAX_OPTIONS.map((option) => (
-            <Chip
-              key={option.value}
-              label={option.label}
-              active={maxBlocks === option.value}
-              onPress={() => setMaxBlocks(option.value)}
-            />
-          ))}
-        </View>
+        {!wholeBook ? (
+          <>
+            <SectionLabel>最多总结多少段</SectionLabel>
+            <View style={styles.chips}>
+              {MAX_OPTIONS.map((option) => (
+                <Chip
+                  key={option.value}
+                  label={option.label}
+                  active={maxBlocks === option.value}
+                  onPress={() => setMaxBlocks(option.value)}
+                />
+              ))}
+            </View>
+          </>
+        ) : null}
         <Text style={styles.estimate}>
-          只统计 60 字以上的段落 · {count} 章 · 开始后可在阅读器里取消
+          {wholeBook
+            ? `全书 ${chapters.length} 章 · 只统计 60 字以上的段落 · 开始后可在阅读器里取消`
+            : `只统计 60 字以上的段落 · ${count} 章 · 开始后可在阅读器里取消`}
+        </Text>
+        <Text style={styles.cost}>
+          本书摘要已花费 {formatCostCny(summarySpent)} · 按 DeepSeek 官方价估算 · 从本版起统计
         </Text>
 
         <Pressable
@@ -197,6 +296,11 @@ export function AiSummarySheet({
         {!hasKey ? (
           <Text style={styles.error}>还没有配置模型 API Key，先在「我的 → 模型」填写。</Text>
         ) : null}
+        {downloadChecked && !downloadReady ? (
+          <Text style={styles.error}>
+            还有 {missingDownloads} 章未下载。请先回到目录点「下载全书」，下载完成后才能开始总结。
+          </Text>
+        ) : null}
 
         {modeEnabled ? (
           <Pressable
@@ -207,18 +311,28 @@ export function AiSummarySheet({
         ) : null}
 
         <Pressable
-          disabled={running || !first || !hasKey}
+          disabled={busy || !downloadReady || !first || !hasKey}
           onPress={start}
           style={({ pressed }) => [
             styles.start,
-            running || !first || !hasKey ? styles.startDisabled : null,
+            busy || !downloadReady || !first || !hasKey ? styles.startDisabled : null,
             pressed ? styles.pressed : null,
           ]}>
           <Sparkles size={15} color={colors.background} strokeWidth={2} />
-          <Text style={styles.startText}>{running ? '正在总结…' : '开始总结'}</Text>
+          <Text style={styles.startText}>
+            {!downloadChecked
+              ? '检查下载…'
+              : !downloadReady
+                ? '请先下载全书'
+                : busy
+                  ? '正在总结…'
+                  : '开始总结'}
+          </Text>
         </Pressable>
         <Text style={styles.footnote}>
-          一个自然段只保留一条总结；少于 60 字的短段落不生成。重新生成会覆盖旧结果，总结只覆盖你确认的章节和段数。
+          {wholeBook
+            ? '全书摘要会从第一章跑到最后一章；已完成段落会跳过，重新生成会覆盖旧摘要。'
+            : '一个自然段只保留一条总结；少于 60 字的短段落不生成。重新生成会覆盖旧结果，总结只覆盖你确认的章节和段数。'}
         </Text>
       </ScrollView>
     </SheetModal>
@@ -300,6 +414,12 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 9,
   },
+  rangeHint: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9.5,
+    lineHeight: 15,
+  },
   chips: {
     flexDirection: 'row',
     gap: 4,
@@ -308,6 +428,13 @@ const styles = StyleSheet.create({
     color: colors.faint,
     fontFamily: fonts.regular,
     fontSize: 10,
+    marginBottom: 4,
+  },
+  cost: {
+    color: colors.dim,
+    fontFamily: fonts.regular,
+    fontSize: 10,
+    lineHeight: 15,
     marginBottom: 4,
   },
   regenerateRow: {

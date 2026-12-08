@@ -2,6 +2,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowLeft,
   BookOpen,
+  Download,
   ExternalLink,
   FileText,
   MoreHorizontal,
@@ -26,8 +27,15 @@ import { Cover } from '@/components/Cover';
 import { OfficialReader } from '@/components/OfficialReader';
 import { Chip, EmptyMark, IconButton, SectionLabel, SheetModal } from '@/components/ui';
 import { webReaderUrl } from '@/lib/chapter';
+import { dbKeys } from '@/lib/db';
 import { formatCount, formatRating, truncate } from '@/lib/format';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
+import {
+  EMPTY_USAGE,
+  formatCostCny,
+  usageTokens,
+  type BookUsage,
+} from '@/lib/usage';
 import { useApp } from '@/state/app';
 import type { DetailTab } from '@/types';
 
@@ -62,12 +70,25 @@ export default function BookScreen() {
     openAgent,
     importBook,
     removeImport,
+    preloadState,
+    preloadBook,
+    cancelPreload,
+    aiSummary,
+    getBookUsage,
+    usageVersion,
   } = useApp();
   const [tab, setTab] = useState<DetailTab>(initialTab === 'highlights' ? 'highlights' : 'chapters');
   const [menuOpen, setMenuOpen] = useState(false);
   const [officialOpen, setOfficialOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [wholeAi, setWholeAi] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
+  const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
+  const [bookUsage, setBookUsage] = useState<BookUsage>({
+    summary: EMPTY_USAGE,
+    chat: EMPTY_USAGE,
+  });
 
   useEffect(() => {
     if (!id) return;
@@ -109,6 +130,46 @@ export default function BookScreen() {
       : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
   })();
   const publishDate = book?.publishTime ? book.publishTime.replace(/[T ].*$/, '') : '—';
+
+  useEffect(() => {
+    if (!book) return;
+    let alive = true;
+    const prefix = `chapter:${book.bookId}:`;
+    void Promise.all([
+      dbKeys(prefix),
+      dbKeys(`cs:${book.bookId}:`),
+    ]).then(([chapterKeys, summaryKeys]) => {
+      if (!alive) return;
+      const parse = (keys: string[]) =>
+        new Set(
+          keys
+            .map((key) => Number(key.slice(key.lastIndexOf(':') + 1)))
+            .filter((uid) => Number.isFinite(uid))
+        );
+      setDownloadedUids(parse(chapterKeys));
+      setSummarizedUids(parse(summaryKeys));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [
+    book?.bookId,
+    preloadState?.done,
+    preloadState?.running,
+    aiSummary.doneChapters,
+    aiSummary.running,
+  ]);
+
+  useEffect(() => {
+    if (!book) return;
+    let alive = true;
+    void getBookUsage(book.bookId).then((usage) => {
+      if (alive) setBookUsage(usage);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [book?.bookId, usageVersion, getBookUsage]);
 
   const read = (chapterUid?: number) => {
     if (!book) return;
@@ -154,6 +215,17 @@ export default function BookScreen() {
       </View>
     );
   }
+
+  const bookPreload = preloadState?.bookId === book.bookId ? preloadState : null;
+  const preloading = Boolean(bookPreload?.running);
+  const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
+  const toggleDownload = () => {
+    if (preloading) {
+      cancelPreload();
+      return;
+    }
+    void preloadBook(book.bookId);
+  };
 
   return (
     <View style={styles.root}>
@@ -215,6 +287,55 @@ export default function BookScreen() {
           <DataCell label="中位 / 章" value={medianWords ? formatCount(medianWords) : '—'} />
         </View>
 
+        <View style={styles.bookActions}>
+          {!book.imported ? (
+            <Pressable
+              onPress={toggleDownload}
+              style={({ pressed }) => [styles.bookAction, pressed ? styles.pressed : null]}>
+              {preloading ? (
+                <ActivityIndicator size="small" color={colors.accentDeep} />
+              ) : (
+                <Download size={15} color={colors.accentDeep} strokeWidth={1.9} />
+              )}
+              <Text style={styles.bookActionText}>
+                {preloading
+                  ? `取消下载 ${bookPreload?.done ?? 0}/${bookPreload?.total ?? chapters.length}`
+                  : '下载全书'}
+              </Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            onPress={() => {
+              setWholeAi(true);
+              setAiOpen(true);
+            }}
+            style={({ pressed }) => [styles.bookAction, pressed ? styles.pressed : null]}>
+            <Sparkles size={15} color={colors.accentDeep} strokeWidth={1.9} />
+            <Text style={styles.bookActionText}>
+              {summaryRunning
+                ? `摘要中 ${aiSummary.doneChapters}/${aiSummary.totalChapters}`
+                : '摘要全书'}
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.costBlock}>
+          <SectionLabel>AI 成本</SectionLabel>
+          <View style={styles.dataGrid}>
+            <DataCell
+              label="摘要"
+              value={formatCostCny(bookUsage.summary.costCny)}
+              hint={`${bookUsage.summary.calls} 次 · ${formatCount(usageTokens(bookUsage.summary))} tokens`}
+            />
+            <DataCell
+              label="聊天"
+              value={formatCostCny(bookUsage.chat.costCny)}
+              hint={`${bookUsage.chat.calls} 次 · ${formatCount(usageTokens(bookUsage.chat))} tokens`}
+            />
+          </View>
+          <Text style={styles.costHint}>按 DeepSeek 官方 deepseek-flash 峰谷价估算 · 从本版起统计</Text>
+        </View>
+
         {book.intro ? <Text style={styles.intro}>{truncate(book.intro, 420)}</Text> : null}
 
         <View style={styles.tabs}>
@@ -231,11 +352,40 @@ export default function BookScreen() {
                   key={chapter.chapterUid}
                   onPress={() => read(chapter.chapterUid)}
                   style={({ pressed }) => [styles.chapterRow, pressed ? styles.pressed : null]}>
-                  <Text
-                    style={[styles.chapterTitle, { paddingLeft: Math.max(0, chapter.level - 1) * 12 }]}
-                    numberOfLines={2}>
-                    {chapter.title}
-                  </Text>
+                  <View style={styles.chapterMain}>
+                    <Text
+                      style={[styles.chapterTitle, { paddingLeft: Math.max(0, chapter.level - 1) * 12 }]}
+                      numberOfLines={2}>
+                      {chapter.title}
+                    </Text>
+                    <View
+                      style={[
+                        styles.chapterStatusRow,
+                        { paddingLeft: Math.max(0, chapter.level - 1) * 12 },
+                      ]}>
+                      <Text
+                        style={[
+                          styles.chapterStatus,
+                          (book.imported || downloadedUids.has(chapter.chapterUid))
+                            ? styles.chapterStatusOn
+                            : null,
+                        ]}>
+                        {book.imported || downloadedUids.has(chapter.chapterUid)
+                          ? '已下载'
+                          : '未下载'}
+                      </Text>
+                      <View style={styles.chapterStatusDot} />
+                      <Text
+                        style={[
+                          styles.chapterStatus,
+                          summarizedUids.has(chapter.chapterUid)
+                            ? styles.chapterStatusOn
+                            : null,
+                        ]}>
+                        {summarizedUids.has(chapter.chapterUid) ? '已摘要' : '未摘要'}
+                      </Text>
+                    </View>
+                  </View>
                   <Text style={styles.chapterMeta}>
                     {chapter.wordCount ? formatCount(chapter.wordCount) : String(index + 1).padStart(2, '0')}
                   </Text>
@@ -309,7 +459,10 @@ export default function BookScreen() {
 
       <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 10) }]}>
         <Pressable
-          onPress={() => setAiOpen(true)}
+          onPress={() => {
+            setWholeAi(false);
+            setAiOpen(true);
+          }}
           style={({ pressed }) => [styles.aiButton, pressed ? styles.pressed : null]}>
           <Sparkles size={16} color={colors.accentDeep} strokeWidth={1.9} />
           <Text style={styles.aiText}>AI 总结</Text>
@@ -328,6 +481,8 @@ export default function BookScreen() {
         bookId={book.bookId}
         chapters={chapters}
         currentChapterUid={progress?.chapterUid ?? chapters[0]?.chapterUid}
+        wholeBook={wholeAi}
+        imported={book.imported}
         onStarted={() => {
           setAiOpen(false);
           router.push({ pathname: '/reader/[id]', params: { id: book.bookId } });
@@ -504,6 +659,38 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 8.5,
   },
+  bookActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: -6,
+  },
+  bookAction: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 21,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.accentLine,
+    backgroundColor: colors.panel,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  bookActionText: {
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+    fontSize: 11.5,
+  },
+  costBlock: {
+    gap: 8,
+    marginTop: -6,
+  },
+  costHint: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9,
+    lineHeight: 14,
+  },
   intro: {
     color: colors.textSoft,
     fontFamily: fonts.regular,
@@ -526,12 +713,35 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.line,
   },
-  chapterTitle: {
+  chapterMain: {
     flex: 1,
+    paddingVertical: 8,
+    gap: 3,
+  },
+  chapterTitle: {
     color: colors.textSoft,
     fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 19,
+  },
+  chapterStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  chapterStatus: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9,
+  },
+  chapterStatusOn: {
+    color: colors.accentDeep,
+  },
+  chapterStatusDot: {
+    width: 2,
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: colors.line,
   },
   chapterMeta: {
     color: colors.faint,
