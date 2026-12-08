@@ -70,12 +70,48 @@ export interface ChapterBlock {
   type: 'p' | 'h1' | 'h2' | 'h3' | 'img';
   text?: string;
   src?: string;
+  blockId?: string;
+  blockIndex?: number;
+  blockHash?: string;
+  charOffset?: number;
 }
 
 export interface ChapterContent {
   bookId: string;
   chapterUid: number;
   blocks: ChapterBlock[];
+}
+
+export interface BlockSummary {
+  blockId: string;
+  blockHash: string;
+  gist: string;
+  points: string[];
+  updatedAt: number;
+}
+
+export interface ChapterSummary {
+  overview: string;
+  points: string[];
+  updatedAt: number;
+}
+
+export interface AiBookState {
+  enabled: boolean;
+  startChapterUid?: number;
+  endChapterUid?: number;
+  updatedAt: number;
+}
+
+export interface AiSummaryState {
+  running: boolean;
+  bookId?: string;
+  totalChapters: number;
+  doneChapters: number;
+  totalBlocks: number;
+  doneBlocks: number;
+  failedBlocks: number;
+  error?: string;
 }
 
 export interface Highlight {

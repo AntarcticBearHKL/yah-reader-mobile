@@ -28,7 +28,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
 
   const books = shelf?.books ?? [];
 
-  const data = useMemo(() => {
+  const allBooks = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return books
       .filter((book) => (mode === 'reading' ? isReading(book) : true))
@@ -41,10 +41,15 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
       .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0));
   }, [books, mode, query]);
 
+  // The shelf is a ten-book surface. The complete library is only exposed by
+  // the search state, so the first screen stays calm even for large shelves.
+  const data =
+    mode === 'shelf' && !searchOpen ? allBooks.slice(0, 10) : allBooks;
+
   const openBook = (book: Book) => {
-    // Start fetching immediately; the reader shows the title/cover + spinner.
+    // Start fetching immediately; the detail page shows the cover immediately.
     void loadBook(book.bookId);
-    router.push({ pathname: '/reader/[id]', params: { id: book.bookId } });
+    router.push({ pathname: '/book/[id]', params: { id: book.bookId } });
   };
 
   const onScroll = (event: any) => {
@@ -135,6 +140,13 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
         onScrollBeginDrag={onScrollBeginDrag}
         onScrollEndDrag={onScrollEndDrag}
         ListEmptyComponent={<EmptyMark />}
+        ListFooterComponent={
+          mode === 'shelf' && !searchOpen && allBooks.length > 10 ? (
+            <Text style={styles.shelfHint}>
+              最近 10 本 · 共 {allBooks.length} 本，搜索查看全部
+            </Text>
+          ) : undefined
+        }
       />
     </View>
   );
@@ -188,6 +200,15 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.55,
+  },
+  shelfHint: {
+    paddingTop: 18,
+    paddingBottom: 4,
+    textAlign: 'center',
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 10.5,
+    letterSpacing: 0.3,
   },
   skeletonList: {
     paddingHorizontal: spacing.three,

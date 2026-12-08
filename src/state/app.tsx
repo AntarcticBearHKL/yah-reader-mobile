@@ -17,11 +17,22 @@ import WebViewHost from '@/components/WebViewHost';
 import type { WebViewHostHandle } from '@/lib/bridge';
 import { ORIGIN } from '@/lib/constants';
 import { dbDelete, dbDeletePrefix, dbGet, dbSet } from '@/lib/db';
-import { getImportMeta, importBookText, removeImport as removeImportFile } from '@/lib/import';
+import {
+  getImportMeta,
+  importBookText,
+  readImportedChapter,
+  removeImport as removeImportFile,
+} from '@/lib/import';
 import { deleteFontFile } from '@/lib/googleFonts';
 import { startLoginKeepAlive, stopLoginKeepAlive } from '@/lib/keepAlive';
 import { isReading } from '@/lib/format';
 import { AgentRunner } from '@/lib/agent';
+import { isSummaryTarget, segmentChapter } from '@/lib/segment';
+import {
+  summarizeBlocksWithLlm,
+  summarizeChapterWithLlm,
+  type BlockSummaryDraft,
+} from '@/lib/summary';
 import type { QrLoginPoll, QrLoginSession } from '@/lib/qrLogin';
 import {
   checkQrLoginOnce,
@@ -41,10 +52,15 @@ import {
 import type {
   AgentMessage,
   AgentState,
+  AiSummaryState,
   AppSettings,
+  BlockSummary,
   Book,
+  AiBookState,
   BookDetail,
+  ChapterBlock,
   ChapterContent,
+  ChapterSummary,
   CustomFont,
   ImportedBookMeta,
   Notebook,
@@ -202,6 +218,14 @@ interface AppContextValue {
     total: number;
     running: boolean;
   } | null;
+  aiSummary: AiSummaryState;
+  startAiSummary(
+    bookId: string,
+    startChapterUid: number,
+    chapterCount: number,
+    maxBlocks: number
+  ): Promise<void>;
+  cancelAiSummary(): void;
   login(): void;
   webLogin(): void;
   refreshQr(): Promise<void>;
@@ -347,6 +371,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     total: number;
     running: boolean;
   } | null>(null);
+  const [aiSummary, setAiSummary] = useState<AiSummaryState>({
+    running: false,
+    totalChapters: 0,
+    doneChapters: 0,
+    totalBlocks: 0,
+    doneBlocks: 0,
+    failedBlocks: 0,
+  });
+  const aiRunningRef = useRef(false);
+  const aiCancelRef = useRef(false);
   const [agent, setAgentState] = useState<AgentState>(EMPTY_AGENT);
   const [agentOpen, setAgentOpen] = useState(false);
   const [customFonts, setCustomFontsState] = useState<CustomFont[]>([]);
@@ -1425,10 +1459,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (existing) return existing;
       const work = (async () => {
         const cached = await dbGet<ChapterContent>(key);
-        if (cached?.blocks?.length) return cached;
+        if (cached?.blocks?.length) {
+          return { ...cached, blocks: segmentChapter(cached.blocks) };
+        }
         const content = await weread.getChapter(bookId, chapterUid, readerLink);
-        if (content.blocks.length) await dbSet(key, content);
-        return content;
+        const segmented = { ...content, blocks: segmentChapter(content.blocks) };
+        if (segmented.blocks.length) await dbSet(key, segmented);
+        return segmented;
       })();
       chapterPromisesRef.current.set(key, work);
       void work.finally(() => {
@@ -1439,6 +1476,249 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return work;
     },
     [weread]
+  );
+
+  const cancelAiSummary = useCallback(() => {
+    aiCancelRef.current = true;
+  }, []);
+
+  const startAiSummary = useCallback(
+    async (
+      bookId: string,
+      startChapterUid: number,
+      chapterCount: number,
+      maxBlocks: number
+    ) => {
+      if (aiRunningRef.current) return;
+      const apiKey = llmKeyRef.current;
+      const detail = await loadBook(bookId);
+      if (!detail?.chapters.length) {
+        setAiSummary((previous) => ({
+          ...previous,
+          running: false,
+          error: '这本书还没有目录，无法开始 AI 总结。',
+        }));
+        return;
+      }
+      if (!apiKey) {
+        setAiSummary((previous) => ({
+          ...previous,
+          running: false,
+          error: '没有配置模型 API Key。',
+        }));
+        return;
+      }
+
+      const startIndex = Math.max(
+        0,
+        detail.chapters.findIndex((chapter) => chapter.chapterUid === startChapterUid)
+      );
+      const selected = detail.chapters.slice(
+        startIndex,
+        startIndex + Math.max(1, Math.min(20, chapterCount))
+      );
+      if (!selected.length) return;
+
+      const range: AiBookState = {
+        enabled: true,
+        startChapterUid: selected[0].chapterUid,
+        endChapterUid: selected[selected.length - 1].chapterUid,
+        updatedAt: Date.now(),
+      };
+      await dbSet(`ai:${bookId}`, range);
+
+      aiRunningRef.current = true;
+      aiCancelRef.current = false;
+      setAiSummary({
+        running: true,
+        bookId,
+        totalChapters: selected.length,
+        doneChapters: 0,
+        totalBlocks: 0,
+        doneBlocks: 0,
+        failedBlocks: 0,
+      });
+
+      let totalBlocks = 0;
+      let doneBlocks = 0;
+      let failedBlocks = 0;
+      const budget = maxBlocks > 0 ? maxBlocks : Number.POSITIVE_INFINITY;
+
+      for (let chapterIndex = 0; chapterIndex < selected.length; chapterIndex += 1) {
+        if (aiCancelRef.current) break;
+        const chapter = selected[chapterIndex];
+        let blocks: ChapterBlock[] = [];
+        try {
+          const content = await getChapter(
+            bookId,
+            chapter.chapterUid,
+            detail.book.readerLink
+          );
+          blocks = content.blocks;
+        } catch {
+          if (detail.book.imported) {
+            const sourceIndex = detail.chapters.findIndex(
+              (item) => item.chapterUid === chapter.chapterUid
+            );
+            const imported =
+              sourceIndex >= 0
+                ? await readImportedChapter(bookId, sourceIndex, 40_000).catch(
+                    () => null
+                  )
+                : null;
+            if (imported?.text) {
+              blocks = segmentChapter(
+                imported.text
+                  .split(/\n{2,}/)
+                  .map((text) => text.trim())
+                  .filter(Boolean)
+                  .map((text) => ({ type: 'p' as const, text }))
+              );
+            }
+          }
+          if (!blocks.length) {
+            failedBlocks += 1;
+            setAiSummary((previous) => ({
+              ...previous,
+              doneChapters: chapterIndex + 1,
+              failedBlocks,
+            }));
+            continue;
+          }
+        }
+
+        const remaining = Number.isFinite(budget)
+          ? Math.max(0, budget - totalBlocks)
+          : Number.POSITIVE_INFINITY;
+        const targets = blocks
+          .filter(isSummaryTarget)
+          .slice(0, Number.isFinite(remaining) ? remaining : undefined);
+        if (!targets.length) {
+          setAiSummary((previous) => ({
+            ...previous,
+            doneChapters: chapterIndex + 1,
+          }));
+          continue;
+        }
+        totalBlocks += targets.length;
+
+        const missing: ChapterBlock[] = [];
+        for (const block of targets) {
+          if (!block.blockId || !block.blockHash) continue;
+          const existing = await dbGet<BlockSummary>(
+            `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
+          );
+          if (existing?.blockHash === block.blockHash && existing.gist) {
+            doneBlocks += 1;
+          } else {
+            missing.push(block);
+          }
+        }
+        setAiSummary((previous) => ({
+          ...previous,
+          totalBlocks,
+          doneBlocks,
+        }));
+
+        for (let offset = 0; offset < missing.length; offset += 6) {
+          if (aiCancelRef.current) break;
+          const batch = missing.slice(offset, offset + 6);
+          try {
+            const drafts = await summarizeBlocksWithLlm(
+              batch.map((block) => ({
+                blockId: block.blockId as string,
+                text: block.text ?? '',
+              })),
+              settingsRef.current.llm,
+              apiKey
+            );
+            const byId = new Map(drafts.map((draft) => [draft.blockId, draft]));
+            for (const block of batch) {
+              const draft = block.blockId ? byId.get(block.blockId) : undefined;
+              if (!draft || !block.blockHash) {
+                failedBlocks += 1;
+                continue;
+              }
+              const summary: BlockSummary = {
+                blockId: block.blockId as string,
+                blockHash: block.blockHash,
+                gist: draft.gist,
+                points: draft.points,
+                updatedAt: Date.now(),
+              };
+              await dbSet(
+                `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`,
+                summary
+              );
+              doneBlocks += 1;
+            }
+          } catch {
+            failedBlocks += batch.length;
+          }
+          setAiSummary((previous) => ({
+            ...previous,
+            doneBlocks,
+            failedBlocks,
+          }));
+          if (doneBlocks >= budget) break;
+        }
+
+        if (!aiCancelRef.current) {
+          const summaries: BlockSummaryDraft[] = [];
+          for (const block of targets) {
+            if (!block.blockId) continue;
+            const saved = await dbGet<BlockSummary>(
+              `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
+            );
+            if (saved && saved.blockHash === block.blockHash && saved.gist) {
+              summaries.push({
+                blockId: saved.blockId,
+                gist: saved.gist,
+                points: saved.points,
+              });
+            }
+          }
+          if (summaries.length) {
+            try {
+              const result = await summarizeChapterWithLlm(
+                chapter.title,
+                summaries,
+                settingsRef.current.llm,
+                apiKey
+              );
+              const chapterSummary: ChapterSummary = {
+                overview: result.overview,
+                points: result.points,
+                updatedAt: Date.now(),
+              };
+              await dbSet(`cs:${bookId}:${chapter.chapterUid}`, chapterSummary);
+            } catch {
+              failedBlocks += 1;
+            }
+          }
+        }
+
+        setAiSummary((previous) => ({
+          ...previous,
+          doneChapters: chapterIndex + 1,
+          doneBlocks,
+          failedBlocks,
+        }));
+        if (doneBlocks >= budget) break;
+      }
+
+      aiRunningRef.current = false;
+      setAiSummary((previous) => ({
+        ...previous,
+        running: false,
+        error: aiCancelRef.current
+          ? '已取消总结。'
+          : failedBlocks > 0
+            ? `${failedBlocks} 段总结失败，重新开始会跳过已成功的段落。`
+            : undefined,
+      }));
+    },
+    [getChapter, loadBook]
   );
 
   const preloadBook = useCallback(
@@ -1928,6 +2208,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       customFonts,
       readingSync,
       preloadState,
+      aiSummary,
+      startAiSummary,
+      cancelAiSummary,
       login,
       webLogin: startWebLogin,
       refreshQr,
@@ -1969,6 +2252,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       agent,
       agentBook,
       agentOpen,
+      aiSummary,
       appendLoginDebug,
       ask,
       checking,
@@ -2021,6 +2305,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       shelf,
       showLogin,
       searchOpen,
+      startAiSummary,
+      cancelAiSummary,
       startCoReading,
       startWebLogin,
       stats,

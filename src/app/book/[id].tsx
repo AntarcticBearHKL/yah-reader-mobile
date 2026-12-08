@@ -21,6 +21,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AiSummarySheet } from '@/components/AiSummarySheet';
 import { Cover } from '@/components/Cover';
 import { OfficialReader } from '@/components/OfficialReader';
 import { Chip, EmptyMark, IconButton, SectionLabel, SheetModal } from '@/components/ui';
@@ -29,6 +30,26 @@ import { formatCount, formatRating, truncate } from '@/lib/format';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import { useApp } from '@/state/app';
 import type { DetailTab } from '@/types';
+
+function DataCell({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+}) {
+  return (
+    <View style={styles.dataCell}>
+      <Text style={styles.dataValue} numberOfLines={1}>
+        {value}
+      </Text>
+      <Text style={styles.dataLabel}>{label}</Text>
+      {hint ? <Text style={styles.dataHint}>{hint}</Text> : null}
+    </View>
+  );
+}
 
 export default function BookScreen() {
   const { id, tab: initialTab } = useLocalSearchParams<{ id: string; tab?: string }>();
@@ -45,6 +66,7 @@ export default function BookScreen() {
   const [tab, setTab] = useState<DetailTab>(initialTab === 'highlights' ? 'highlights' : 'chapters');
   const [menuOpen, setMenuOpen] = useState(false);
   const [officialOpen, setOfficialOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
@@ -67,7 +89,25 @@ export default function BookScreen() {
   const thoughts = detail?.book.bookId === id ? detail.thoughts : [];
   const progress = detail?.book.bookId === id ? detail.progress : undefined;
   const value = Math.max(0, Math.min(100, progress?.progress ?? book?.progress ?? 0));
-  const wordCount = book?.wordCount ?? chapters.reduce((sum, chapter) => sum + (chapter.wordCount ?? 0), 0);
+  const chapterWordCounts = chapters
+    .map((chapter) => chapter.wordCount ?? 0)
+    .filter((count) => count > 0);
+  const wordCount =
+    book?.wordCount ??
+    chapterWordCounts.reduce((sum, count) => sum + count, 0) ??
+    0;
+  const contentChapterCount = chapterWordCounts.length || chapters.length;
+  const averageWords = contentChapterCount
+    ? Math.round(wordCount / contentChapterCount)
+    : undefined;
+  const medianWords = (() => {
+    if (!chapterWordCounts.length) return undefined;
+    const sorted = [...chapterWordCounts].sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2
+      ? sorted[middle]
+      : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+  })();
   const publishDate = book?.publishTime ? book.publishTime.replace(/[T ].*$/, '') : '—';
 
   const read = (chapterUid?: number) => {
@@ -168,6 +208,13 @@ export default function BookScreen() {
           </Text>
         </View>
 
+        <View style={styles.dataGrid}>
+          <DataCell label="章节" value={`${chapters.length}`} hint={contentChapterCount !== chapters.length ? `正文 ${contentChapterCount}` : undefined} />
+          <DataCell label="总字数" value={wordCount ? formatCount(wordCount) : '—'} />
+          <DataCell label="平均 / 章" value={averageWords ? formatCount(averageWords) : '—'} />
+          <DataCell label="中位 / 章" value={medianWords ? formatCount(medianWords) : '—'} />
+        </View>
+
         {book.intro ? <Text style={styles.intro}>{truncate(book.intro, 420)}</Text> : null}
 
         <View style={styles.tabs}>
@@ -262,12 +309,30 @@ export default function BookScreen() {
 
       <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 10) }]}>
         <Pressable
+          onPress={() => setAiOpen(true)}
+          style={({ pressed }) => [styles.aiButton, pressed ? styles.pressed : null]}>
+          <Sparkles size={16} color={colors.accentDeep} strokeWidth={1.9} />
+          <Text style={styles.aiText}>AI 总结</Text>
+        </Pressable>
+        <Pressable
           onPress={() => read()}
           style={({ pressed }) => [styles.readButton, pressed ? styles.pressed : null]}>
           <BookOpen size={17} color={colors.background} strokeWidth={1.9} />
           <Text style={styles.readText}>阅读</Text>
         </Pressable>
       </View>
+
+      <AiSummarySheet
+        visible={aiOpen}
+        onClose={() => setAiOpen(false)}
+        bookId={book.bookId}
+        chapters={chapters}
+        currentChapterUid={progress?.chapterUid ?? chapters[0]?.chapterUid}
+        onStarted={() => {
+          setAiOpen(false);
+          router.push({ pathname: '/reader/[id]', params: { id: book.bookId } });
+        }}
+      />
 
       <SheetModal visible={menuOpen} onClose={() => setMenuOpen(false)}>
         <View style={styles.menu}>
@@ -408,6 +473,37 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 10,
   },
+  dataGrid: {
+    flexDirection: 'row',
+    borderRadius: radius.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+    backgroundColor: colors.panel,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
+  },
+  dataCell: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 4,
+  },
+  dataValue: {
+    color: colors.text,
+    fontFamily: fonts.bold,
+    fontSize: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  dataLabel: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9.5,
+  },
+  dataHint: {
+    color: colors.accentDeep,
+    fontFamily: fonts.regular,
+    fontSize: 8.5,
+  },
   intro: {
     color: colors.textSoft,
     fontFamily: fonts.regular,
@@ -503,6 +599,8 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
+    flexDirection: 'row',
+    gap: 8,
     paddingHorizontal: spacing.three,
     paddingTop: 12,
     backgroundColor: 'rgba(251, 246, 239, 0.96)',
@@ -510,6 +608,7 @@ const styles = StyleSheet.create({
     borderTopColor: colors.line,
   },
   readButton: {
+    flex: 1.35,
     minHeight: 48,
     borderRadius: 24,
     backgroundColor: colors.accent,
@@ -517,6 +616,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexDirection: 'row',
     gap: 8,
+  },
+  aiButton: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 24,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.accentLine,
+    backgroundColor: colors.panel,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 7,
+  },
+  aiText: {
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+    fontSize: 12,
   },
   readText: {
     color: colors.background,
