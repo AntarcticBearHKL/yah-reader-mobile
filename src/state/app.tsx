@@ -1624,9 +1624,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           doneBlocks,
         }));
 
-        for (let offset = 0; offset < missing.length; offset += 6) {
-          if (aiCancelRef.current) break;
-          const batch = missing.slice(offset, offset + 6);
+        const runBatch = async (batch: ChapterBlock[]): Promise<void> => {
+          if (!batch.length || aiCancelRef.current) return;
           try {
             const drafts = await summarizeBlocksWithLlm(
               batch.map((block) => ({
@@ -1637,10 +1636,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
               apiKey
             );
             const byId = new Map(drafts.map((draft) => [draft.blockId, draft]));
+            const missingDrafts: ChapterBlock[] = [];
             for (const block of batch) {
               const draft = block.blockId ? byId.get(block.blockId) : undefined;
               if (!draft || !block.blockHash) {
-                failedBlocks += 1;
+                missingDrafts.push(block);
                 continue;
               }
               const summary: BlockSummary = {
@@ -1656,9 +1656,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
               );
               doneBlocks += 1;
             }
+            if (missingDrafts.length === batch.length) {
+              throw new Error('模型没有返回可用总结');
+            }
+            if (missingDrafts.length) {
+              await runBatch(missingDrafts);
+            }
           } catch {
-            failedBlocks += batch.length;
+            if (batch.length <= 1) {
+              failedBlocks += 1;
+              return;
+            }
+            const middle = Math.ceil(batch.length / 2);
+            await runBatch(batch.slice(0, middle));
+            await runBatch(batch.slice(middle));
           }
+        };
+
+        for (let offset = 0; offset < missing.length; offset += 4) {
+          if (aiCancelRef.current) break;
+          await runBatch(missing.slice(offset, offset + 4));
           setAiSummary((previous) => ({
             ...previous,
             doneBlocks,

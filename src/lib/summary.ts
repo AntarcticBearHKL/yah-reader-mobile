@@ -62,7 +62,7 @@ function summarySettings(base: LlmSettings): LlmSettings {
   return {
     ...base,
     temperature: 0.2,
-    maxTokens: 900,
+    maxTokens: 2000,
     maxToolCalls: 1,
   };
 }
