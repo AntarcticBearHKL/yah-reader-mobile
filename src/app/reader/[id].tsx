@@ -5,6 +5,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import {
   ArrowLeft,
+  Check,
   Download,
   ExternalLink,
   List,
@@ -109,9 +110,9 @@ export default function ReaderScreen() {
   const bookDetail = detail?.book.bookId === id ? detail : null;
   const book = bookDetail?.book;
   const shelfBook = shelf?.books.find((item) => item.bookId === id);
-  const preloading = Boolean(
-    book && preloadState?.bookId === book.bookId && preloadState.running
-  );
+  const bookPreload =
+    book && preloadState?.bookId === book.bookId ? preloadState : null;
+  const preloading = Boolean(bookPreload?.running);
   const chapters = useMemo(() => bookDetail?.chapters ?? [], [bookDetail]);
   const [uid, setUid] = useState<number | undefined>(undefined);
   const [content, setContent] = useState<ChapterContent | null>(null);
@@ -136,6 +137,19 @@ export default function ReaderScreen() {
   const [readUids, setReadUids] = useState<Set<number>>(() => new Set());
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
+  const downloadedCount = book
+    ? book.imported
+      ? chapters.length
+      : chapters.filter((chapter) => downloadedUids.has(chapter.chapterUid)).length
+    : 0;
+  const downloadTotal = bookPreload?.total ?? chapters.length;
+  const downloadDone = preloading
+    ? bookPreload?.done ?? downloadedCount
+    : downloadedCount;
+  const downloadPercent = downloadTotal
+    ? Math.min(100, Math.round((downloadDone / downloadTotal) * 100))
+    : 0;
+  const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
   const cache = useRef(new Map<number, ChapterContent>());
   const prefetching = useRef(new Set<number>());
   const scrollRef = useRef<any>(null);
@@ -1281,7 +1295,11 @@ export default function ReaderScreen() {
               { backgroundColor: palette.paper, borderColor: palette.line },
             ]}>
             <Text style={[styles.preloadText, { color: palette.soft }]}>
-              正在预加载 {preloadState.done}/{preloadState.total} 章
+              正在预加载{' '}
+              {preloadState.total
+                ? Math.round((preloadState.done / preloadState.total) * 100)
+                : 0}
+              % · {preloadState.done}/{preloadState.total} 章
             </Text>
           </View>
         </View>
@@ -1372,7 +1390,9 @@ export default function ReaderScreen() {
           <View style={styles.tocActions}>
             {!book.imported ? (
               <Pressable
+                disabled={downloadComplete}
                 onPress={() => {
+                  if (downloadComplete) return;
                   if (preloading) {
                     cancelPreload();
                   } else {
@@ -1381,17 +1401,22 @@ export default function ReaderScreen() {
                 }}
                 style={({ pressed }) => [
                   styles.tocAction,
+                  downloadComplete ? styles.tocActionDone : null,
                   pressed ? styles.pressed : null,
                 ]}>
                 {preloading ? (
                   <ActivityIndicator size="small" color={colors.accentDeep} />
+                ) : downloadComplete ? (
+                  <Check size={13} color={colors.accentDeep} strokeWidth={2} />
                 ) : (
                   <Download size={13} color={colors.accentDeep} strokeWidth={1.9} />
                 )}
                 <Text style={styles.tocActionText}>
                   {preloading
-                    ? `取消下载 ${preloadState?.done ?? 0}/${preloadState?.total ?? chapters.length}`
-                    : '下载全书'}
+                    ? `取消下载 ${downloadPercent}%`
+                    : downloadComplete
+                      ? '下载完 100%'
+                      : `下载全书 ${downloadPercent}%`}
                 </Text>
               </Pressable>
             ) : null}
@@ -1413,6 +1438,27 @@ export default function ReaderScreen() {
               </Text>
             </Pressable>
           </View>
+          {!book.imported ? (
+            <View style={styles.downloadStatus}>
+              <View style={styles.downloadTrack}>
+                <View
+                  style={[
+                    styles.downloadFill,
+                    { width: `${downloadPercent}%` },
+                  ]}
+                />
+              </View>
+              <Text style={styles.downloadStatusText}>
+                {downloadComplete
+                  ? '下载完'
+                  : preloading
+                    ? `下载中 ${downloadPercent}%`
+                    : `已下载 ${downloadPercent}%`}
+                {' · '}
+                {downloadDone}/{downloadTotal} 章
+              </Text>
+            </View>
+          ) : null}
           <View style={styles.tocSearch}>
             <Search size={14} color={colors.faint} strokeWidth={1.8} />
             <TextInput
@@ -1775,6 +1821,29 @@ const styles = StyleSheet.create({
     color: colors.accentDeep,
     fontFamily: fonts.bold,
     fontSize: 10,
+  },
+  tocActionDone: {
+    opacity: 0.72,
+  },
+  downloadStatus: {
+    gap: 4,
+    marginTop: -4,
+    marginBottom: 10,
+  },
+  downloadTrack: {
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: colors.line,
+    overflow: 'hidden',
+  },
+  downloadFill: {
+    height: '100%',
+    backgroundColor: colors.accent,
+  },
+  downloadStatusText: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9,
   },
   tocSearch: {
     minHeight: 40,

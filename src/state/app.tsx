@@ -65,6 +65,7 @@ import type {
   Book,
   AiBookState,
   BookDetail,
+  Chapter,
   ChapterBlock,
   ChapterContent,
   ChapterSummary,
@@ -1587,9 +1588,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let failedBlocks = 0;
       const budget = maxBlocks > 0 ? maxBlocks : Number.POSITIVE_INFINITY;
 
-      for (let chapterIndex = 0; chapterIndex < selected.length; chapterIndex += 1) {
-        if (aiCancelRef.current) break;
-        const chapter = selected[chapterIndex];
+      const publishProgress = () => {
+        setAiSummary((previous) => ({
+          ...previous,
+          totalBlocks,
+          doneBlocks,
+          failedBlocks,
+        }));
+      };
+
+      const finishChapter = () => {
+        setAiSummary((previous) => ({
+          ...previous,
+          totalBlocks,
+          doneBlocks,
+          failedBlocks,
+          doneChapters: Math.min(
+            previous.totalChapters,
+            previous.doneChapters + 1
+          ),
+        }));
+      };
+
+      const processChapter = async (chapter: Chapter) => {
+        if (aiCancelRef.current) return;
         let blocks: ChapterBlock[] = [];
         try {
           const content = await getChapter(
@@ -1619,15 +1641,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
               );
             }
           }
-          if (!blocks.length) {
-            failedBlocks += 1;
-            setAiSummary((previous) => ({
-              ...previous,
-              doneChapters: chapterIndex + 1,
-              failedBlocks,
-            }));
-            continue;
-          }
+        }
+        if (aiCancelRef.current) return;
+        if (!blocks.length) {
+          failedBlocks += 1;
+          finishChapter();
+          return;
         }
 
         const remaining = Number.isFinite(budget)
@@ -1637,11 +1656,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .filter(isSummaryTarget)
           .slice(0, Number.isFinite(remaining) ? remaining : undefined);
         if (!targets.length) {
-          setAiSummary((previous) => ({
-            ...previous,
-            doneChapters: chapterIndex + 1,
-          }));
-          continue;
+          finishChapter();
+          return;
         }
         totalBlocks += targets.length;
 
@@ -1659,11 +1675,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
           missing.push(block);
         }
-        setAiSummary((previous) => ({
-          ...previous,
-          totalBlocks,
-          doneBlocks,
-        }));
+        publishProgress();
 
         const runBatch = async (batch: ChapterBlock[]): Promise<void> => {
           if (!batch.length || aiCancelRef.current) return;
@@ -1718,11 +1730,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         for (let offset = 0; offset < missing.length; offset += 4) {
           if (aiCancelRef.current) break;
           await runBatch(missing.slice(offset, offset + 4));
-          setAiSummary((previous) => ({
-            ...previous,
-            doneBlocks,
-            failedBlocks,
-          }));
+          publishProgress();
           if (doneBlocks >= budget) break;
         }
 
@@ -1765,14 +1773,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        setAiSummary((previous) => ({
-          ...previous,
-          doneChapters: chapterIndex + 1,
-          doneBlocks,
-          failedBlocks,
-        }));
-        if (doneBlocks >= budget) break;
-      }
+        finishChapter();
+      };
+
+      let cursor = 0;
+      const worker = async () => {
+        while (!aiCancelRef.current) {
+          if (totalBlocks >= budget) return;
+          const index = cursor;
+          cursor += 1;
+          if (index >= selected.length) return;
+          await processChapter(selected[index]);
+        }
+      };
+      const workerCount = Math.min(3, selected.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, () => worker())
+      );
 
       aiRunningRef.current = false;
       setAiSummary((previous) => ({

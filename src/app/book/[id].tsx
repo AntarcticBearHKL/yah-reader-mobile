@@ -2,6 +2,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowLeft,
   BookOpen,
+  Check,
   Download,
   ExternalLink,
   FileText,
@@ -219,7 +220,19 @@ export default function BookScreen() {
   const bookPreload = preloadState?.bookId === book.bookId ? preloadState : null;
   const preloading = Boolean(bookPreload?.running);
   const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
+  const downloadedChapters = book.imported
+    ? chapters.length
+    : chapters.filter((chapter) => downloadedUids.has(chapter.chapterUid)).length;
+  const downloadTotal = bookPreload?.total ?? chapters.length;
+  const downloadDone = preloading
+    ? bookPreload?.done ?? downloadedChapters
+    : Math.max(downloadedChapters, bookPreload?.done ?? 0);
+  const downloadPercent = downloadTotal
+    ? Math.min(100, Math.round((downloadDone / downloadTotal) * 100))
+    : 0;
+  const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
   const toggleDownload = () => {
+    if (downloadComplete) return;
     if (preloading) {
       cancelPreload();
       return;
@@ -290,17 +303,26 @@ export default function BookScreen() {
         <View style={styles.bookActions}>
           {!book.imported ? (
             <Pressable
+              disabled={downloadComplete}
               onPress={toggleDownload}
-              style={({ pressed }) => [styles.bookAction, pressed ? styles.pressed : null]}>
+              style={({ pressed }) => [
+                styles.bookAction,
+                downloadComplete ? styles.bookActionDone : null,
+                pressed ? styles.pressed : null,
+              ]}>
               {preloading ? (
                 <ActivityIndicator size="small" color={colors.accentDeep} />
+              ) : downloadComplete ? (
+                <Check size={15} color={colors.accentDeep} strokeWidth={2} />
               ) : (
                 <Download size={15} color={colors.accentDeep} strokeWidth={1.9} />
               )}
               <Text style={styles.bookActionText}>
                 {preloading
-                  ? `取消下载 ${bookPreload?.done ?? 0}/${bookPreload?.total ?? chapters.length}`
-                  : '下载全书'}
+                  ? `取消下载 ${downloadPercent}%`
+                  : downloadComplete
+                    ? '下载完 100%'
+                    : `下载全书 ${downloadPercent}%`}
               </Text>
             </Pressable>
           ) : null}
@@ -318,6 +340,28 @@ export default function BookScreen() {
             </Text>
           </Pressable>
         </View>
+
+        {!book.imported ? (
+          <View style={styles.downloadStatus}>
+            <View style={styles.downloadTrack}>
+              <View
+                style={[
+                  styles.downloadFill,
+                  { width: `${downloadPercent}%` },
+                ]}
+              />
+            </View>
+            <Text style={styles.downloadStatusText}>
+              {downloadComplete
+                ? '下载完'
+                : preloading
+                  ? `下载中 ${downloadPercent}%`
+                  : `已下载 ${downloadPercent}%`}
+              {' · '}
+              {downloadDone}/{downloadTotal} 章
+            </Text>
+          </View>
+        ) : null}
 
         <View style={styles.costBlock}>
           <SectionLabel>AI 成本</SectionLabel>
@@ -680,6 +724,28 @@ const styles = StyleSheet.create({
     color: colors.accentDeep,
     fontFamily: fonts.bold,
     fontSize: 11.5,
+  },
+  bookActionDone: {
+    opacity: 0.72,
+  },
+  downloadStatus: {
+    gap: 4,
+    marginTop: -4,
+  },
+  downloadTrack: {
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: colors.line,
+    overflow: 'hidden',
+  },
+  downloadFill: {
+    height: '100%',
+    backgroundColor: colors.accent,
+  },
+  downloadStatusText: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9,
   },
   costBlock: {
     gap: 8,

@@ -122,18 +122,30 @@ export async function readUsage(
   return (await dbGet<UsageTotals>(`usage:${scope}:${bookId}`)) ?? EMPTY_USAGE;
 }
 
-export async function addUsage(
+const usageQueues = new Map<string, Promise<UsageTotals | null>>();
+
+export function addUsage(
   scope: UsageScope,
   bookId: string,
   usage: unknown,
   at = new Date()
 ): Promise<UsageTotals | null> {
   const delta = normalizeUsage(usage, at);
-  if (!delta) return null;
-  const current = await readUsage(scope, bookId);
-  const next = mergeUsage(current, delta);
-  await dbSet(`usage:${scope}:${bookId}`, next);
-  return next;
+  if (!delta) return Promise.resolve(null);
+  const key = `usage:${scope}:${bookId}`;
+  const previous = usageQueues.get(key) ?? Promise.resolve(null);
+  const task = previous.catch(() => null).then(async () => {
+    const current = await readUsage(scope, bookId);
+    const next = mergeUsage(current, delta);
+    await dbSet(key, next);
+    return next;
+  });
+  usageQueues.set(key, task);
+  const cleanup = () => {
+    if (usageQueues.get(key) === task) usageQueues.delete(key);
+  };
+  task.then(cleanup, cleanup);
+  return task;
 }
 
 export async function readBookUsage(bookId: string): Promise<BookUsage> {
