@@ -87,7 +87,7 @@ export function AiSummarySheet({
           <Text style={styles.kicker}>AI 总结阅读</Text>
         </View>
         <Text style={styles.description}>
-          只总结你选定的范围。开始前不会调用模型；生成后摘要直接排进正文，和原文同一版式。点摘要段落可换成原文，再点回摘要。少于 60 字的短段落保留原文，不生成总结。
+          只总结你选定的范围。开始前不会调用模型；生成后摘要直接排进正文，和原文同一版式，左侧有一条细线标记。点摘要段落可换成原文，再点回摘要。少于 60 字的短段落保留原文，不生成总结。
         </Text>
 
         <SectionLabel>总结范围</SectionLabel>

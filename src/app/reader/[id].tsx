@@ -161,6 +161,7 @@ export default function ReaderScreen() {
     0,
     width - settings.reader.marginLeft - settings.reader.marginRight
   );
+  const summaryTextWidth = Math.max(0, textWidth - 10);
   const bodyFont = readerFontFamily(settings.reader.font, false, settings.reader.customFont);
   const boldFont = readerFontFamily(settings.reader.font, true, settings.reader.customFont);
   const bodyWeight = readerFontWeight(settings.reader.font);
@@ -985,23 +986,26 @@ export default function ReaderScreen() {
         ) : null}
 
         {aiMode && !loading && !error && chapterInRange && chapterSummary ? (
-          settings.reader.textAlign === 'justify' ? (
-            <JustifiedParagraph
-              text={chapterSummary.overview}
-              width={textWidth}
-              textStyle={paragraphTextStyle}
-              containerStyle={styles.paragraph}
-            />
-          ) : (
-            <Text
-              style={[
-                styles.paragraph,
-                paragraphTextStyle,
-                { textAlign: settings.reader.textAlign },
-              ]}>
-              {chapterSummary.overview}
-            </Text>
-          )
+          <View style={[styles.paragraph, styles.summaryRow]}>
+            <View style={[styles.summaryRule, { backgroundColor: palette.faint }]} />
+            <View style={styles.summaryBody}>
+              {settings.reader.textAlign === 'justify' ? (
+                <JustifiedParagraph
+                  text={chapterSummary.overview}
+                  width={summaryTextWidth}
+                  textStyle={paragraphTextStyle}
+                />
+              ) : (
+                <Text
+                  style={[
+                    paragraphTextStyle,
+                    { textAlign: settings.reader.textAlign },
+                  ]}>
+                  {chapterSummary.overview}
+                </Text>
+              )}
+            </View>
+          </View>
         ) : null}
 
         {loading ? (
@@ -1115,7 +1119,6 @@ export default function ReaderScreen() {
                 const summary = blockSummaries[blockKey];
                 if (summary?.gist) {
                   const expanded = expandedBlocks.has(blockKey);
-                  const displayText = expanded ? text : summary.gist;
                   const toggleExpanded = () => {
                     setExpandedBlocks((previous) => {
                       const next = new Set(previous);
@@ -1124,34 +1127,50 @@ export default function ReaderScreen() {
                       return next;
                     });
                   };
+                  const renderParagraph = (value: string, availableWidth: number) =>
+                    settings.reader.textAlign === 'justify' ? (
+                      <JustifiedParagraph
+                        text={value}
+                        width={availableWidth}
+                        textStyle={paragraphTextStyle}
+                        onLines={(lines) => {
+                          lineMetrics.current.set(blockIndex, lines);
+                          tryRestorePosition();
+                        }}
+                      />
+                    ) : (
+                      <Text
+                        onTextLayout={(event) => {
+                          lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
+                          tryRestorePosition();
+                        }}
+                        style={[
+                          paragraphTextStyle,
+                          { textAlign: settings.reader.textAlign },
+                        ]}>
+                        {value}
+                      </Text>
+                    );
                   return (
                     <Pressable
                       key={blockIndex}
                       onPress={toggleExpanded}
                       onLayout={paragraphLayout}
                       style={styles.paragraph}>
-                      {settings.reader.textAlign === 'justify' ? (
-                        <JustifiedParagraph
-                          text={displayText}
-                          width={textWidth}
-                          textStyle={paragraphTextStyle}
-                          onLines={(lines) => {
-                            lineMetrics.current.set(blockIndex, lines);
-                            tryRestorePosition();
-                          }}
-                        />
+                      {expanded ? (
+                        renderParagraph(text, textWidth)
                       ) : (
-                        <Text
-                          onTextLayout={(event) => {
-                            lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
-                            tryRestorePosition();
-                          }}
-                          style={[
-                            paragraphTextStyle,
-                            { textAlign: settings.reader.textAlign },
-                          ]}>
-                          {displayText}
-                        </Text>
+                        <View style={styles.summaryRow}>
+                          <View
+                            style={[
+                              styles.summaryRule,
+                              { backgroundColor: palette.faint },
+                            ]}
+                          />
+                          <View style={styles.summaryBody}>
+                            {renderParagraph(summary.gist, summaryTextWidth)}
+                          </View>
+                        </View>
                       )}
                     </Pressable>
                   );
@@ -1585,6 +1604,18 @@ const styles = StyleSheet.create({
   },
   paragraph: {
     marginBottom: 18,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  summaryRule: {
+    width: 2,
+    borderRadius: 1,
+    alignSelf: 'stretch',
+  },
+  summaryBody: {
+    flex: 1,
   },
   image: {
     width: '100%',
