@@ -1,0 +1,585 @@
+import CookieManager from '@preeternal/react-native-cookie-manager';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
+import {
+  WebView as WebViewBase,
+  type WebViewMessageEvent,
+  type WebViewNavigation,
+} from 'react-native-webview';
+
+const WebView = WebViewBase as any;
+
+import type { BridgeRequest, BridgeResponse, WebViewHostHandle } from '@/lib/bridge';
+import { BridgeError } from '@/lib/bridge';
+import { ORIGIN, UA } from '@/lib/constants';
+
+const COOKIE_URL = `${ORIGIN}/`;
+const REQUEST_TIMEOUT = 60_000;
+const QR_TIMEOUT = 15_000;
+
+const LOGIN_CAPTURE = `
+(function () {
+  if (window.__yahLoginCapture) return;
+  window.__yahLoginCapture = true;
+  function send(payload) {
+    try {
+      window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+    } catch (error) {}
+  }
+  function inspect(url, text) {
+    try {
+      var target = String(url);
+      if (target.indexOf('/api/auth/getLoginUid') >= 0) {
+        var data = JSON.parse(text);
+        if (data && data.uid) send({ type: 'login-uid', uid: String(data.uid) });
+        return;
+      }
+      if (target.indexOf('/api/auth/getLoginInfo') >= 0) {
+        var info = JSON.parse(text);
+        var extra = info && info.data ? info.data : {};
+        send({
+          type: 'login-poll',
+          succeed: !!(info && info.succeed),
+          logicCode: info && typeof info.logicCode === 'string' ? info.logicCode : '',
+          errcode: extra && extra.errcode !== undefined ? String(extra.errcode) : '',
+          errmsg: extra && extra.errmsg ? String(extra.errmsg) : ''
+        });
+      }
+    } catch (error) {}
+  }
+  var originalFetch = window.fetch;
+  if (originalFetch) {
+    window.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var promise = originalFetch.apply(this, arguments);
+      if (String(url).indexOf('/api/auth/getLoginUid') >= 0) {
+        promise.then(function (response) {
+          return response.clone().text().then(function (text) { inspect(url, text); });
+        }).catch(function () {});
+      }
+      return promise;
+    };
+  }
+  var originalOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__yahLoginUrl = url;
+    return originalOpen.apply(this, arguments);
+  };
+  var originalSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (body) {
+    var xhr = this;
+    xhr.addEventListener('load', function () {
+      inspect(xhr.__yahLoginUrl, xhr.responseText);
+    });
+    return originalSend.apply(this, arguments);
+  };
+})();
+true;
+`;
+
+type Pending = {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+const RUNTIME = `
+(function () {
+  window.__yahAborts = window.__yahAborts || {};
+  window.__yahRequest = function (req) {
+    try {
+      var headers = Object.assign({
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
+      }, req.headers || {});
+      var controller = new AbortController();
+      window.__yahAborts[req.id] = controller;
+      var init = {
+        method: req.method || 'GET',
+        credentials: 'include',
+        headers: headers,
+        signal: controller.signal
+      };
+      if (req.referrer) init.referrer = req.referrer;
+      if (req.body !== undefined && req.body !== null) {
+        init.body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+        if (!headers['Content-Type'] && !headers['content-type']) {
+          headers['Content-Type'] = 'application/json';
+        }
+      }
+      fetch(req.path, init)
+        .then(function (res) {
+          return res.text().then(function (text) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: 'rpc', id: req.id, status: res.status, text: text
+            }));
+          });
+        })
+        .catch(function (error) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'rpc-error', id: req.id, message: String(error && error.message || error)
+          }));
+        })
+        .finally(function () {
+          delete window.__yahAborts[req.id];
+        });
+    } catch (error) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'rpc-error', id: req.id, message: String(error && error.message || error)
+      }));
+    }
+  };
+
+  window.__yahAbort = function (id) {
+    try {
+      var controller = window.__yahAborts[id];
+      if (controller) controller.abort();
+    } catch (error) {}
+  };
+
+  window.__yahUpscale = function (id, dataUrl, size) {
+    try {
+      var image = new Image();
+      image.onload = function () {
+        try {
+          var canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          var context = canvas.getContext('2d');
+          var pad = Math.round(size * 0.06);
+          context.imageSmoothingEnabled = false;
+          context.fillStyle = '#ffffff';
+          context.fillRect(0, 0, size, size);
+          context.drawImage(image, pad, pad, size - pad * 2, size - pad * 2);
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'qr-data', id: id, data: canvas.toDataURL('image/png')
+          }));
+        } catch (error) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'rpc-error', id: id, message: String(error && error.message || error)
+          }));
+        }
+      };
+      image.onerror = function () {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'rpc-error', id: id, message: 'qr image failed'
+        }));
+      };
+      image.src = dataUrl;
+    } catch (error) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'rpc-error', id: id, message: String(error && error.message || error)
+      }));
+    }
+  };
+
+  if (window.__yahQrTimer) clearInterval(window.__yahQrTimer);
+  window.__yahQrLast = '';
+  window.__yahQrTimer = setInterval(function () {
+    try {
+      var image = document.querySelector('img.wr_login_modal_qr_img')
+        || document.querySelector('.wr_login_modal img[src^="data:image"]')
+        || document.querySelector('.wxlogin-container img[src^="data:image"]');
+      var source = image && image.getAttribute('src');
+      // The official modal dims the QR and shows a "二维码已失效" overlay the
+      // moment its 60s login poll ends. A captured <img> alone would keep
+      // showing a dead code forever, so carry that state through.
+      var expired = !!(
+        (image && image.classList && image.classList.contains('wr_login_modal_qr_img_expired')) ||
+        document.querySelector('.wr_login_modal_qr_overlay')
+      );
+      var key = source ? source + (expired ? '|expired' : '|live') : '';
+      if (key !== window.__yahQrLast) {
+        window.__yahQrLast = key;
+        if (source) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'qr', data: source, expired: expired
+          }));
+        } else {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'qr-clear' }));
+        }
+      }
+      if (document.cookie && document.cookie.indexOf('wr_vid=') >= 0) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'login-cookie' }));
+      }
+    } catch (error) {
+      // The page is mid-navigation.
+    }
+  }, 700);
+
+  window.__yahRefreshLoginQr = function (id) {
+    var ok = false;
+    try {
+      var target = document.querySelector('.wr_login_modal_qr_overlay');
+      if (!target) {
+        var delegate = document.querySelector('.login_dialog_retry_delegate');
+        if (delegate && delegate.offsetParent !== null) target = delegate;
+      }
+      if (target) {
+        target.click();
+        ok = true;
+      }
+    } catch (error) {}
+    window.ReactNativeWebView.postMessage(JSON.stringify({
+      type: 'login-refresh', id: id, ok: ok
+    }));
+  };
+})();
+true;
+`;
+
+export interface WebViewHostProps {
+  onQr: (data: string | null, expired: boolean) => void;
+  onLoginUid: (uid: string) => void;
+  onLoginPoll: (info: {
+    succeed: boolean;
+    logicCode?: string;
+    errcode?: string;
+    errmsg?: string;
+  }) => void;
+  onCookieState: (state: { loggedIn: boolean; cookies: Record<string, string> }) => void;
+  onLoginDetected: () => void;
+  onReady: () => void;
+}
+
+const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function WebViewHost(
+  { onQr, onLoginUid, onLoginPoll, onCookieState, onLoginDetected, onReady },
+  ref
+) {
+  const webview = useRef<any>(null);
+  const pending = useRef(new Map<string, Pending>());
+  const ready = useRef(false);
+  const source = useRef(`${ORIGIN}/robots.txt?t=${Date.now()}`);
+  const [uri, setUri] = useState(source.current);
+  const loadWaiters = useRef<Array<() => void>>([]);
+  const loginDetected = useRef(false);
+
+  const settle = useCallback((id: string, ok: boolean, value: any) => {
+    const item = pending.current.get(id);
+    if (!item) return;
+    clearTimeout(item.timer);
+    pending.current.delete(id);
+    if (ok) item.resolve(value);
+    else item.reject(value instanceof Error ? value : new Error(String(value)));
+  }, []);
+
+  const request = useCallback(
+    (path: string, init: BridgeRequest = {}) =>
+      new Promise<BridgeResponse>((resolve, reject) => {
+        if (!ready.current || !webview.current) {
+          reject(new BridgeError('微信读书网页还没准备好'));
+          return;
+        }
+        const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const timer = setTimeout(() => {
+          try {
+            webview.current?.injectJavaScript(
+              `try { window.__yahAbort && window.__yahAbort(${JSON.stringify(
+                id
+              )}); } catch (error) {} true;`
+            );
+          } catch {
+            // The page may be mid-navigation.
+          }
+          settle(id, false, new BridgeError('请求超时'));
+        }, init.timeoutMs ?? REQUEST_TIMEOUT);
+        pending.current.set(id, { resolve, reject, timer });
+        const payload = JSON.stringify({
+          id,
+          path,
+          method: init.method ?? 'GET',
+          body: init.body,
+          headers: init.headers,
+          referrer: init.referrer,
+        })
+          .replace(/\u2028/g, '\\u2028')
+          .replace(/\u2029/g, '\\u2029');
+        webview.current.injectJavaScript(RUNTIME);
+        webview.current.injectJavaScript(
+          `try { window.__yahRequest(${payload}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'rpc-error', id: ${JSON.stringify(
+            id
+          )}, message: String(error && error.message || error) })); } true;`
+        );
+      }),
+    [settle]
+  );
+
+  const cookies = useCallback(async () => {
+    try {
+      const value = await CookieManager.get(COOKIE_URL, Platform.OS === 'ios');
+      const result: Record<string, string> = {};
+      for (const [name, cookie] of Object.entries(value)) {
+        result[name] = cookie.value;
+      }
+      return result;
+    } catch {
+      return {};
+    }
+  }, []);
+
+  const cookie = useCallback(
+    async (name: string) => {
+      const all = await cookies();
+      return all[name];
+    },
+    [cookies]
+  );
+
+  const refreshSession = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          loadWaiters.current = loadWaiters.current.filter((item) => item !== done);
+          resolve();
+        }, 20_000);
+        const done = () => {
+          clearTimeout(timer);
+          loadWaiters.current = loadWaiters.current.filter((item) => item !== done);
+          resolve();
+        };
+        loadWaiters.current.push(done);
+        const next = `${ORIGIN}/web/shelf?t=${Date.now()}`;
+        if (source.current === next) {
+          webview.current?.reload();
+        } else {
+          source.current = next;
+          setUri(next);
+        }
+      }),
+    []
+  );
+
+  const startLogin = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        loginDetected.current = false;
+        onQr(null, false);
+        const timer = setTimeout(() => {
+          loadWaiters.current = loadWaiters.current.filter((item) => item !== done);
+          resolve();
+        }, 20_000);
+        const done = () => {
+          clearTimeout(timer);
+          loadWaiters.current = loadWaiters.current.filter((item) => item !== done);
+          resolve();
+        };
+        loadWaiters.current.push(done);
+        const next = `${ORIGIN}/?t=${Date.now()}#login`;
+        source.current = next;
+        setUri(next);
+      }),
+    [onQr]
+  );
+
+  const refreshLoginQr = useCallback(
+    () =>
+      new Promise<boolean>((resolve) => {
+        if (!ready.current || !webview.current) {
+          resolve(false);
+          return;
+        }
+        const id = `refresh-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const timer = setTimeout(() => settle(id, true, false), 6_000);
+        pending.current.set(id, { resolve, reject: () => resolve(false), timer });
+        webview.current.injectJavaScript(
+          `try { window.__yahRefreshLoginQr(${JSON.stringify(id)}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'login-refresh', id: ${JSON.stringify(
+            id
+          )}, ok: false })); } true;`
+        );
+      }),
+    [settle]
+  );
+
+  const loadShelf = useCallback(() => {
+    const next = `${ORIGIN}/web/shelf?t=${Date.now()}`;
+    source.current = next;
+    setUri(next);
+  }, []);
+
+  const loadLoginPage = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        if (source.current.startsWith(`${ORIGIN}/robots.txt`)) {
+          setTimeout(resolve, 200);
+          return;
+        }
+        const timer = setTimeout(() => {
+          loadWaiters.current = loadWaiters.current.filter((item) => item !== done);
+          resolve();
+        }, 12_000);
+        const done = () => {
+          clearTimeout(timer);
+          loadWaiters.current = loadWaiters.current.filter((item) => item !== done);
+          // onLoadEnd injects the bridge runtime; give the WebView a moment to
+          // evaluate it before the login flow starts using __yahRequest.
+          setTimeout(resolve, 900);
+        };
+        loadWaiters.current.push(done);
+        const next = `${ORIGIN}/robots.txt?t=${Date.now()}`;
+        source.current = next;
+        setUri(next);
+      }),
+    []
+  );
+
+  const reload = useCallback(() => {
+    webview.current?.reload();
+  }, []);
+
+  const upscaleQr = useCallback(
+    (dataUrl: string, size = 720) =>
+      new Promise<string>((resolve, reject) => {
+        if (!ready.current || !webview.current) {
+          reject(new BridgeError('微信读书网页还没准备好'));
+          return;
+        }
+        const id = `qr-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const timer = setTimeout(() => settle(id, false, new BridgeError('二维码处理超时')), QR_TIMEOUT);
+        pending.current.set(id, { resolve, reject, timer });
+        webview.current.injectJavaScript(
+          `try { window.__yahUpscale(${JSON.stringify(id)}, ${JSON.stringify(
+            dataUrl
+          )}, ${size}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'rpc-error', id: ${JSON.stringify(
+            id
+          )}, message: String(error && error.message || error) })); } true;`
+        );
+      }),
+    [settle]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      request,
+      cookie,
+      cookies,
+      refreshSession,
+      loadLoginPage,
+      startLogin,
+      refreshLoginQr,
+      loadShelf,
+      reload,
+      upscaleQr,
+      isReady: () => ready.current,
+    }),
+    [cookie, cookies, loadLoginPage, loadShelf, refreshLoginQr, refreshSession, reload, request, startLogin, upscaleQr]
+  );
+
+
+
+  useEffect(
+    () => () => {
+      for (const item of pending.current.values()) {
+        clearTimeout(item.timer);
+        item.reject(new BridgeError('页面已关闭'));
+      }
+      pending.current.clear();
+    },
+    []
+  );
+
+  const onMessage = (event: WebViewMessageEvent) => {
+    let payload: any;
+    try {
+      payload = JSON.parse(event.nativeEvent.data);
+    } catch {
+      return;
+    }
+    if (payload?.type === 'rpc') {
+      settle(payload.id, true, { status: Number(payload.status) || 0, text: String(payload.text ?? '') });
+    } else if (payload?.type === 'rpc-error') {
+      settle(payload.id, false, new BridgeError(String(payload.message ?? '请求失败')));
+    } else if (payload?.type === 'qr-data') {
+      settle(payload.id, true, String(payload.data ?? ''));
+    } else if (payload?.type === 'qr') {
+      onQr(
+        typeof payload.data === 'string' ? payload.data : null,
+        Boolean(payload.expired)
+      );
+    } else if (payload?.type === 'login-refresh') {
+      settle(payload.id, true, Boolean(payload.ok));
+    } else if (payload?.type === 'qr-clear') {
+      onQr(null, false);
+    } else if (payload?.type === 'login-cookie') {
+      if (!loginDetected.current) {
+        loginDetected.current = true;
+        onLoginDetected();
+      }
+    } else if (payload?.type === 'login-uid') {
+      onLoginUid(String(payload.uid ?? ''));
+    } else if (payload?.type === 'login-poll') {
+      onLoginPoll({
+        succeed: Boolean(payload.succeed),
+        logicCode: payload.logicCode ? String(payload.logicCode) : undefined,
+        errcode: payload.errcode ? String(payload.errcode) : undefined,
+        errmsg: payload.errmsg ? String(payload.errmsg) : undefined,
+      });
+    }
+  };
+
+  const onLoadEnd = () => {
+    ready.current = true;
+    webview.current?.injectJavaScript(RUNTIME);
+    onReady();
+    const waiters = loadWaiters.current;
+    loadWaiters.current = [];
+    for (const waiter of waiters) waiter();
+  };
+
+  const onShouldStartLoadWithRequest = (request: { url: string }) => {
+    if (request.url.startsWith('http://')) return false;
+    return true;
+  };
+
+  const onNavigation = (_event: WebViewNavigation) => {
+    // The page URL changes after the scan; cookie polling is authoritative.
+  };
+
+  return (
+    <View pointerEvents="none" style={styles.host}>
+      <WebView
+        ref={webview}
+        source={{ uri }}
+        style={styles.webview}
+        userAgent={UA}
+        javaScriptEnabled
+        domStorageEnabled
+        sharedCookiesEnabled
+        thirdPartyCookiesEnabled
+        cacheEnabled
+        originWhitelist={['https://*', 'about:blank']}
+        injectedJavaScript={RUNTIME}
+        injectedJavaScriptBeforeContentLoaded={LOGIN_CAPTURE}
+        onMessage={onMessage}
+        onLoadEnd={onLoadEnd}
+        onNavigationStateChange={onNavigation}
+        onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
+        setSupportMultipleWindows={false}
+        mixedContentMode="compatibility"
+        androidLayerType="hardware"
+        allowsBackForwardNavigationGestures={false}
+        onError={() => {
+          ready.current = false;
+        }}
+      />
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  host: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: -1,
+    opacity: 0.01,
+  },
+  webview: {
+    flex: 1,
+    backgroundColor: 'transparent',
+  },
+});
+
+export default WebViewHost;

@@ -1,0 +1,2059 @@
+import CookieManager from '@preeternal/react-native-cookie-manager';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Font from 'expo-font';
+import * as SecureStore from 'expo-secure-store';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+
+import WebViewHost from '@/components/WebViewHost';
+import type { WebViewHostHandle } from '@/lib/bridge';
+import { ORIGIN } from '@/lib/constants';
+import { dbDelete, dbDeletePrefix, dbGet, dbSet } from '@/lib/db';
+import { getImportMeta, importBookText, removeImport as removeImportFile } from '@/lib/import';
+import { deleteFontFile } from '@/lib/googleFonts';
+import { startLoginKeepAlive, stopLoginKeepAlive } from '@/lib/keepAlive';
+import { isReading } from '@/lib/format';
+import { AgentRunner } from '@/lib/agent';
+import type { QrLoginPoll, QrLoginSession } from '@/lib/qrLogin';
+import {
+  checkQrLoginOnce,
+  checkQrLoginViaHost,
+  createQrLogin,
+  fetchApiKeyWithToken,
+  logQrLogin,
+  saveQrLoginCookies,
+} from '@/lib/qrLogin';
+import type { ReadingTimePosition, WereadClient } from '@/lib/weread';
+import { WereadClient as Weread } from '@/lib/weread';
+import {
+  DEFAULT_SETTINGS,
+  mergeSettings,
+  settingsView,
+} from '@/lib/settings';
+import type {
+  AgentMessage,
+  AgentState,
+  AppSettings,
+  Book,
+  BookDetail,
+  ChapterContent,
+  CustomFont,
+  ImportedBookMeta,
+  Notebook,
+  ReadingStats,
+  SettingsPatch,
+  SettingsView,
+  ShelfSnapshot,
+  WeReadStatus,
+} from '@/types';
+
+const WEREAD_KEY = 'yah.weread.key';
+const LLM_KEY = 'yah.llm.key';
+const DEFAULT_LLM_KEY = process.env.EXPO_PUBLIC_LLM_API_KEY?.trim();
+const COOKIE_URL = 'https://weread.qq.com/';
+const PENDING_LOGIN_KEY = 'yah.weread.pending-login';
+const PENDING_LOGIN_TTL = 4 * 60_000;
+
+interface PendingLogin {
+  uid: string;
+  fingerprint: string;
+  confirmUrl: string;
+  createdAt: number;
+  savedAt?: number;
+}
+
+async function savePendingLogin(pending: PendingLogin) {
+  await SecureStore.setItemAsync(PENDING_LOGIN_KEY, JSON.stringify(pending)).catch(
+    () => undefined
+  );
+}
+
+async function readPendingLogin(): Promise<PendingLogin | undefined> {
+  try {
+    const raw = await SecureStore.getItemAsync(PENDING_LOGIN_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as PendingLogin;
+    if (
+      typeof parsed.uid !== 'string' ||
+      typeof parsed.fingerprint !== 'string' ||
+      typeof parsed.confirmUrl !== 'string' ||
+      Date.now() - parsed.createdAt > PENDING_LOGIN_TTL
+    ) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+async function clearPendingLogin() {
+  await SecureStore.deleteItemAsync(PENDING_LOGIN_KEY).catch(() => undefined);
+}
+
+async function markPendingLoginSaved() {
+  const pending = await readPendingLogin();
+  if (!pending) return;
+  await savePendingLogin({ ...pending, savedAt: Date.now() });
+}
+
+async function importDevelopmentState(): Promise<void> {
+  if (!__DEV__ || !FileSystem.documentDirectory) return;
+  const path = `${FileSystem.documentDirectory}yah-debug.json`;
+  try {
+    const info = await FileSystem.getInfoAsync(path);
+    if (!info.exists) return;
+    const raw = await FileSystem.readAsStringAsync(path);
+    const data = JSON.parse(raw) as {
+      wereadKey?: string;
+      llmKey?: string;
+      profile?: Profile;
+      cookies?: Array<{
+        name: string;
+        value: string;
+        domain?: string;
+        path?: string;
+        secure?: boolean;
+        httpOnly?: boolean;
+        expirationDate?: number;
+      }>;
+    };
+    if (data.wereadKey) await SecureStore.setItemAsync(WEREAD_KEY, data.wereadKey);
+    if (data.llmKey) await SecureStore.setItemAsync(LLM_KEY, data.llmKey);
+    if (data.profile) await dbSet('profile', data.profile);
+    for (const cookie of data.cookies ?? []) {
+      await CookieManager.set(COOKIE_URL, {
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain ?? '.weread.qq.com',
+        path: cookie.path ?? '/',
+        secure: cookie.secure ?? false,
+        httpOnly: cookie.httpOnly ?? false,
+        ...(cookie.expirationDate
+          ? { expires: new Date(cookie.expirationDate * 1000).toISOString() }
+          : {}),
+      }).catch(() => undefined);
+    }
+    await CookieManager.flush().catch(() => undefined);
+    await FileSystem.deleteAsync(path, { idempotent: true }).catch(() => undefined);
+  } catch {
+    // Debug import is best-effort.
+  }
+}
+
+const EMPTY_AGENT: AgentState = {
+  running: false,
+  phase: 'idle',
+  messages: [],
+};
+
+interface Profile {
+  vid?: string;
+  nickname?: string;
+  avatar?: string;
+}
+
+type LoginStage = 'idle' | 'loading' | 'waiting' | 'otp' | 'expired' | 'error';
+type LoginMode = 'web' | 'native' | 'session';
+
+interface AppContextValue {
+  checking: boolean;
+  loginBusy: boolean;
+  status: WeReadStatus;
+  showLogin: boolean;
+  searchOpen: boolean;
+  setSearchOpen(open: boolean): void;
+  qrData: string | null;
+  qrExpired: boolean;
+  webLoginDetected: boolean;
+  loginState: LoginStage;
+  loginMode: LoginMode;
+  loginError?: string;
+  loginDebug: string[];
+  settings: SettingsView;
+  shelf: ShelfSnapshot | null;
+  loadingShelf: boolean;
+  notebooks: Notebook[];
+  loadingNotebooks: boolean;
+  detail: BookDetail | null;
+  detailLoading: boolean;
+  selectedBookId?: string;
+  stats: ReadingStats | null;
+  agent: AgentState;
+  agentOpen: boolean;
+  agentBook?: Book;
+  customFonts: CustomFont[];
+  readingSync: {
+    state: 'idle' | 'syncing' | 'ok' | 'error';
+    at?: number;
+    message?: string;
+  };
+  preloadState: {
+    bookId: string;
+    done: number;
+    total: number;
+    running: boolean;
+  } | null;
+  login(): void;
+  webLogin(): void;
+  refreshQr(): Promise<void>;
+  logLogin(message: string): void;
+  markLoginQrSaved(): Promise<void>;
+  checkLoginNow(): void;
+  checkLoginStatus(): Promise<void>;
+  checkWebLogin(): Promise<void>;
+  checkSessionLogin(): Promise<void>;
+  submitLoginOtp(code: string): Promise<void>;
+  prepareQr(data: string): Promise<string>;
+  logout(): Promise<void>;
+  relogin(): void;
+  refreshShelf(): Promise<void>;
+  refreshNotebooks(): Promise<void>;
+  loadBook(bookId: string, force?: boolean, full?: boolean): Promise<BookDetail | null>;
+  getChapter(bookId: string, chapterUid: number, readerLink?: string): Promise<ChapterContent>;
+  preloadBook(bookId: string): Promise<void>;
+  cancelPreload(): void;
+  updateReadingProgress(bookId: string, chapterUid: number): void;
+  reportReadingTime(
+    bookId: string,
+    seconds: number,
+    fallback?: ReadingTimePosition
+  ): Promise<boolean>;
+  importBook(bookId: string, title?: string): Promise<ImportedBookMeta | null>;
+  removeImport(bookId: string): Promise<void>;
+  updateSettings(patch: SettingsPatch): Promise<SettingsView>;
+  clearLlmKey(): Promise<void>;
+  refreshWereadKey(): Promise<void>;
+  loadStats(): Promise<void>;
+  addCustomFont(font: CustomFont): Promise<void>;
+  removeCustomFont(key: string): Promise<void>;
+  applyCustomFont(key: string): Promise<void>;
+  openAgent(bookId?: string): Promise<void>;
+  selectAgentBook(bookId: string): Promise<void>;
+  closeAgent(): void;
+  ask(question: string): Promise<void>;
+  startCoReading(): Promise<void>;
+  clearChat(): Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+function mergeMessage(list: AgentMessage[], message: AgentMessage): AgentMessage[] {
+  return [...list.filter((item) => item.id !== message.id), message]
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .slice(-80);
+}
+
+function delay(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function retry<T>(work: () => Promise<T>, count: number, wait: number): Promise<T | undefined> {
+  let lastError: unknown;
+  for (let index = 0; index < count; index += 1) {
+    try {
+      return await work();
+    } catch (error) {
+      lastError = error;
+      await delay(wait);
+    }
+  }
+  if (lastError) return undefined;
+  return undefined;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return Promise.race([
+    promise,
+    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms)),
+  ]);
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const hostRef = useRef<WebViewHostHandle>(null);
+  const webReadyRef = useRef(false);
+  const initializedRef = useRef(false);
+  const bootstrappedRef = useRef(false);
+  const finishingRef = useRef(false);
+  const finishRef = useRef<(prefetchedKey?: string) => Promise<void>>(async () => undefined);
+
+  const wereadKeyRef = useRef<string | undefined>(undefined);
+  const llmKeyRef = useRef<string | undefined>(undefined);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const statusRef = useRef<WeReadStatus>({ loggedIn: false, hasApiKey: false });
+  const shelfRef = useRef<ShelfSnapshot | null>(null);
+  const notebooksRef = useRef<Notebook[]>([]);
+  const detailRef = useRef<BookDetail | null>(null);
+  const agentRef = useRef<AgentState>(EMPTY_AGENT);
+  const selectedBookIdRef = useRef<string | undefined>(undefined);
+  const agentBookIdRef = useRef<string | undefined>(undefined);
+  const customFontsRef = useRef<CustomFont[]>([]);
+  const loginGenerationRef = useRef(0);
+  const loginStartingRef = useRef(false);
+  const loginUidRef = useRef<string | undefined>(undefined);
+  const loginFingerprintRef = useRef('');
+  const loginWebUidRef = useRef('');
+  const webLoginActiveRef = useRef(false);
+  const qrAcceptRef = useRef(false);
+  const qrReceivedRef = useRef(false);
+  const qrKeyRef = useRef('');
+  const qrTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const qrExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const webLoginDetectedRef = useRef(false);
+  const lastLoginPollRef = useRef('');
+  const completeLoginRef = useRef<(result: QrLoginPoll) => Promise<void>>(async () => undefined);
+
+  const [checking, setChecking] = useState(true);
+  const [webMounted, setWebMounted] = useState(false);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [status, setStatusState] = useState<WeReadStatus>({ loggedIn: false, hasApiKey: false });
+  const [showLogin, setShowLogin] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [qrData, setQrData] = useState<string | null>(null);
+  const [qrExpired, setQrExpired] = useState(false);
+  const [webLoginDetected, setWebLoginDetected] = useState(false);
+  const [loginState, setLoginState] = useState<LoginStage>('idle');
+  const [loginMode, setLoginMode] = useState<LoginMode>('session');
+  const loginModeRef = useRef<LoginMode>(loginMode);
+  loginModeRef.current = loginMode;
+  const [loginError, setLoginError] = useState<string | undefined>(undefined);
+  const [loginDebug, setLoginDebug] = useState<string[]>([]);
+  const appendLoginDebug = useCallback((line: string) => {
+    const stamp = new Date().toLocaleTimeString();
+    setLoginDebug((previous) => [...previous.slice(-29), `${stamp} ${line}`]);
+  }, []);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [wereadKey, setWereadKey] = useState<string | undefined>(undefined);
+  const [llmKey, setLlmKey] = useState<string | undefined>(undefined);
+  const [shelf, setShelfState] = useState<ShelfSnapshot | null>(null);
+  const [loadingShelf, setLoadingShelf] = useState(true);
+  const [notebooks, setNotebooksState] = useState<Notebook[]>([]);
+  const [loadingNotebooks, setLoadingNotebooks] = useState(true);
+  const [detail, setDetailState] = useState<BookDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [selectedBookId, setSelectedBookId] = useState<string | undefined>(undefined);
+  const [stats, setStats] = useState<ReadingStats | null>(null);
+  const [preloadState, setPreloadState] = useState<{
+    bookId: string;
+    done: number;
+    total: number;
+    running: boolean;
+  } | null>(null);
+  const [agent, setAgentState] = useState<AgentState>(EMPTY_AGENT);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [customFonts, setCustomFontsState] = useState<CustomFont[]>([]);
+  const [readingSync, setReadingSync] = useState<{
+    state: 'idle' | 'syncing' | 'ok' | 'error';
+    at?: number;
+    message?: string;
+  }>({ state: 'idle' });
+
+  const setStatus = useCallback((value: WeReadStatus | ((previous: WeReadStatus) => WeReadStatus)) => {
+    setStatusState((previous) => {
+      const next = typeof value === 'function' ? value(previous) : value;
+      statusRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const setShelf = useCallback((value: ShelfSnapshot | null) => {
+    shelfRef.current = value;
+    setShelfState(value);
+  }, []);
+
+  const setNotebooks = useCallback((value: Notebook[]) => {
+    notebooksRef.current = value;
+    setNotebooksState(value);
+  }, []);
+
+  const setDetail = useCallback((value: BookDetail | null) => {
+    detailRef.current = value;
+    setDetailState(value);
+  }, []);
+
+  const setAgent = useCallback((value: AgentState | ((previous: AgentState) => AgentState)) => {
+    setAgentState((previous) => {
+      const next = typeof value === 'function' ? value(previous) : value;
+      agentRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const setCustomFonts = useCallback((value: CustomFont[]) => {
+    customFontsRef.current = value;
+    setCustomFontsState(value);
+  }, []);
+
+  const weread = useMemo(
+    () => new Weread(() => hostRef.current, () => wereadKeyRef.current),
+    []
+  ) as WereadClient;
+  const runner = useMemo(() => new AgentRunner(weread), [weread]);
+
+  const shelfLoadingRef = useRef(false);
+  const shelfGenerationRef = useRef(0);
+  const notebooksLoadingRef = useRef(false);
+  const bookPromisesRef = useRef(new Map<string, Promise<BookDetail | null>>());
+  const chapterPromisesRef = useRef(new Map<string, Promise<ChapterContent>>());
+  const preloadRef = useRef<{ bookId?: string; active: boolean }>({ active: false });
+  const statsLoadingRef = useRef(false);
+
+  const loadShelf = useCallback(
+    async (force = false, silent = false) => {
+      if (shelfLoadingRef.current && !force) return;
+      const generation = ++shelfGenerationRef.current;
+      shelfLoadingRef.current = true;
+      if (!silent) setLoadingShelf(true);
+      try {
+        if (!force) {
+          const cached = shelfRef.current ?? (await dbGet<ShelfSnapshot>('shelf'));
+          if (cached) {
+            setShelf(cached);
+            if (Date.now() - cached.syncedAt < 5 * 60_000) return;
+          }
+        }
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            const next = await weread.fetchShelf();
+            if (generation !== shelfGenerationRef.current) return;
+            setShelf(next);
+            await dbSet('shelf', next);
+            const nextStatus = { ...statusRef.current, lastSyncAt: next.syncedAt };
+            setStatus(nextStatus);
+            await dbSet('status', nextStatus);
+            return;
+          } catch (error) {
+            lastError = error;
+            if (attempt < 2) await delay(600 + attempt * 400);
+          }
+        }
+        console.log(
+          '[shelf] load failed',
+          lastError instanceof Error ? lastError.message : String(lastError)
+        );
+      } finally {
+        if (generation === shelfGenerationRef.current) {
+          shelfLoadingRef.current = false;
+          setLoadingShelf(false);
+        }
+      }
+    },
+    [setShelf, setStatus, weread]
+  );
+
+  const loadNotebooks = useCallback(
+    async (force = false) => {
+      if (notebooksLoadingRef.current && !force) return;
+      notebooksLoadingRef.current = true;
+      setLoadingNotebooks(true);
+      try {
+        if (!force) {
+          const cached = notebooksRef.current.length
+            ? notebooksRef.current
+            : (await dbGet<Notebook[]>('notebooks')) ?? [];
+          if (cached.length) {
+            setNotebooks(cached);
+            return;
+          }
+        }
+        let list: Notebook[] | undefined;
+        let firstPage = false;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            list = await weread.fetchNotebooks((items) => {
+              if (!items.length) return;
+              setNotebooks(items);
+              if (!firstPage) {
+                firstPage = true;
+                setLoadingNotebooks(false);
+              }
+            });
+            break;
+          } catch {
+            if (attempt === 0) await delay(700);
+          }
+        }
+        if (list) {
+          setNotebooks(list);
+          await dbSet('notebooks', list);
+        }
+      } finally {
+        notebooksLoadingRef.current = false;
+        setLoadingNotebooks(false);
+      }
+    },
+    [setNotebooks, weread]
+  );
+
+  const finishLogin = useCallback(async (prefetchedKey?: string) => {
+    if (finishingRef.current) return;
+    finishingRef.current = true;
+    setLoginBusy(true);
+    stopLoginKeepAlive();
+    // The web cookies are authoritative. Enter the app and start loading the
+    // shelf immediately, without waiting for the hidden WebView to navigate.
+    const initialStatus: WeReadStatus = {
+      ...statusRef.current,
+      loggedIn: true,
+      hasApiKey: Boolean(prefetchedKey ?? wereadKeyRef.current),
+      lastSyncAt: shelfRef.current?.syncedAt,
+    };
+    setStatus(initialStatus);
+    setShowLogin(false);
+    setChecking(false);
+    setQrData(null);
+    setQrExpired(false);
+    setWebLoginDetected(false);
+    webLoginDetectedRef.current = false;
+    qrAcceptRef.current = false;
+    qrReceivedRef.current = false;
+    if (qrTimeoutRef.current) {
+      clearTimeout(qrTimeoutRef.current);
+      qrTimeoutRef.current = undefined;
+    }
+    if (qrExpiryTimerRef.current) {
+      clearTimeout(qrExpiryTimerRef.current);
+      qrExpiryTimerRef.current = undefined;
+    }
+    void clearPendingLogin();
+    appendLoginDebug('登录成功，开始加载书架');
+    // Keep the page stable while the data requests run. Only navigate the
+    // hidden WebView afterwards; navigating first was making the first shelf
+    // request fail and left every page empty until a manual refresh.
+    void (async () => {
+      await Promise.all([loadShelf(true, false), loadNotebooks(true)]);
+      appendLoginDebug('书架加载完成');
+    })();
+    void (async () => {
+      try {
+        appendLoginDebug('获取 API Key…');
+        const key =
+          prefetchedKey?.trim() ||
+          (await withTimeout(retry(() => weread.getApiKey(), 2, 700), 4_000))?.trim();
+        appendLoginDebug(
+          key ? 'API Key 已获取' : 'API Key 未获取，使用网页 Cookie'
+        );
+        if (key) {
+          await SecureStore.setItemAsync(WEREAD_KEY, key);
+          wereadKeyRef.current = key;
+          setWereadKey(key);
+        }
+        appendLoginDebug('获取用户资料…');
+        const profile = (await withTimeout(
+          weread.fetchProfile().catch(() => ({})),
+          4_000
+        )) as Profile | undefined;
+        if (profile?.vid || profile?.nickname || profile?.avatar) {
+          await dbSet('profile', profile);
+        }
+        const nextStatus: WeReadStatus = {
+          ...statusRef.current,
+          loggedIn: true,
+          hasApiKey: Boolean(key ?? wereadKeyRef.current),
+          ...(profile ?? {}),
+          lastSyncAt: shelfRef.current?.syncedAt,
+        };
+        setStatus(nextStatus);
+        await dbSet('status', nextStatus);
+        appendLoginDebug(
+          `登录完成${profile?.nickname ? `：${profile.nickname}` : ''}`
+        );
+        webLoginActiveRef.current = false;
+      } finally {
+        finishingRef.current = false;
+        setLoginBusy(false);
+      }
+    })();
+  }, [appendLoginDebug, loadNotebooks, loadShelf, setStatus, weread]);
+
+  useEffect(() => {
+    finishRef.current = finishLogin;
+  }, [finishLogin]);
+
+  const startQrLogin = useCallback(async (options?: { resume?: boolean }): Promise<string | undefined> => {
+    const host = hostRef.current;
+    if (!host) {
+      setTimeout(() => {
+        void startQrLogin(options);
+      }, 600);
+      return undefined;
+    }
+    if (loginStartingRef.current) return undefined;
+    loginStartingRef.current = true;
+    setLoginMode('native');
+    const generation = ++loginGenerationRef.current;
+    loginUidRef.current = undefined;
+    setQrData(null);
+    setLoginState('loading');
+    setLoginError(undefined);
+    setShowLogin(true);
+
+    try {
+      let session: (QrLoginSession & { fingerprint: string }) | undefined;
+      if (options?.resume) {
+        const pending = await readPendingLogin();
+        if (pending?.savedAt) session = pending;
+        if (session) void logQrLogin('resumed saved qr');
+      }
+      if (!session) {
+        // Park the hidden WebView on a no-JS same-origin page so it cannot add
+        // guest cookies while the native login session is being verified.
+        await host.loadLoginPage().catch(() => undefined);
+        session = await createQrLogin();
+        if (generation !== loginGenerationRef.current) return undefined;
+        await savePendingLogin({ ...session, createdAt: Date.now() });
+        void logQrLogin('saved pending qr');
+      }
+      if (generation !== loginGenerationRef.current) return;
+      loginUidRef.current = session.uid;
+      loginFingerprintRef.current = session.fingerprint;
+      setQrData(session.confirmUrl);
+      setLoginState('waiting');
+      setChecking(false);
+      console.log('[qr-login] ready');
+      void logQrLogin('qr ready');
+      const confirmUrl = session.confirmUrl;
+
+      let completed = false;
+      const complete = async (result: QrLoginPoll) => {
+        if (completed || generation !== loginGenerationRef.current) return;
+        completed = true;
+        setLoginState('waiting');
+        void logQrLogin('complete start');
+        try {
+          const credentials = await saveQrLoginCookies(result, session.fingerprint);
+          const apiKey = await fetchApiKeyWithToken(
+            host,
+            credentials.webLoginVid,
+            credentials.accessToken
+          );
+          void logQrLogin(apiKey ? 'api key ready' : 'api key missing');
+          if (generation !== loginGenerationRef.current) return;
+          await finishRef.current(apiKey);
+          if (generation === loginGenerationRef.current) {
+            setLoginState('idle');
+            setQrData(null);
+          }
+          await clearPendingLogin();
+          void logQrLogin('complete done');
+        } catch (error) {
+          if (generation !== loginGenerationRef.current) return;
+          completed = false;
+          setLoginState('error');
+          setLoginError(error instanceof Error ? error.message : '登录失败');
+          void logQrLogin(
+            `complete error ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      };
+      completeLoginRef.current = complete;
+      return confirmUrl;
+    } catch (error) {
+      if (generation !== loginGenerationRef.current) return;
+      setChecking(false);
+      setLoginState('error');
+      setLoginError(error instanceof Error ? error.message : '无法获取登录二维码');
+      console.log(
+        '[qr-login] failed',
+        error instanceof Error ? error.message : String(error)
+      );
+      void logQrLogin(
+        `start error ${error instanceof Error ? error.message : String(error)}`
+      );
+    } finally {
+      loginStartingRef.current = false;
+    }
+  }, []);
+
+  const checkLoginStatus = useCallback(async () => {
+    const uid = loginUidRef.current;
+    const fingerprint = loginFingerprintRef.current;
+    if (!uid || !fingerprint) {
+      appendLoginDebug('没有二维码会话，请刷新二维码');
+      return;
+    }
+    setLoginBusy(true);
+    setLoginError(undefined);
+    appendLoginDebug(
+      `GET /api/auth/getLoginInfo uid=${uid.slice(0, 8)}… cookie=wr_fp(${fingerprint.length})`
+    );
+    try {
+      const host = hostRef.current;
+      if (!host) throw new Error('微信读书网页还没准备好');
+      const result = await checkQrLoginViaHost(host, uid);
+      appendLoginDebug(
+        `HTTP ${result.status} ${result.text.replace(/\s+/g, ' ').slice(0, 500)}`
+      );
+      if (result.poll.succeed) {
+        await completeLoginRef.current(result.poll);
+        return;
+      }
+      if (result.poll.logicCode === 'NEED_OTP') {
+        setLoginState('otp');
+        setLoginError(undefined);
+        return;
+      }
+      if (
+        result.poll.logicCode === 'LOGIN_TIMEOUT' ||
+        result.poll.logicCode === 'OTP_EXPIRED'
+      ) {
+        setLoginState('expired');
+        setLoginError(
+          result.poll.logicCode === 'OTP_EXPIRED' ? '验证码已过期' : '二维码已过期'
+        );
+        void clearPendingLogin();
+        return;
+      }
+      if (result.status === 401) {
+        setLoginState('expired');
+        setLoginError('登录会话失效，请刷新二维码');
+        void clearPendingLogin();
+        return;
+      }
+      setLoginState('waiting');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendLoginDebug(`请求失败 ${message}`);
+      setLoginError(message);
+    } finally {
+      setLoginBusy(false);
+    }
+  }, [appendLoginDebug]);
+
+  const submitLoginOtp = useCallback(async (code: string) => {
+    const uid = loginUidRef.current;
+    const host = hostRef.current;
+    const value = code.trim();
+    if (!uid || !host) return;
+    if (!/^\d{4}$/.test(value)) {
+      setLoginError('请输入 4 位验证码');
+      return;
+    }
+    setLoginBusy(true);
+    setLoginError(undefined);
+    appendLoginDebug(`GET /api/auth/getLoginInfo otp=${value}`);
+    try {
+      const result = await checkQrLoginViaHost(host, uid, value);
+      const safe = result.poll.succeed
+        ? 'succeed=true（已拿到登录凭证）'
+        : result.text.replace(/\s+/g, ' ').slice(0, 500);
+      appendLoginDebug(`HTTP ${result.status} ${safe}`);
+      if (result.poll.succeed) {
+        if (qrExpiryTimerRef.current) {
+          clearTimeout(qrExpiryTimerRef.current);
+          qrExpiryTimerRef.current = undefined;
+        }
+        const cookies = await host.cookies();
+        await saveQrLoginCookies(result.poll, cookies.wr_fp ?? '');
+        await finishRef.current();
+        return;
+      }
+      if (
+        result.poll.logicCode === 'OTP_NOT_MATCH' ||
+        result.poll.logicCode === 'NEED_OTP'
+      ) {
+        setLoginState('otp');
+        setLoginError('验证码不正确');
+        return;
+      }
+      if (result.poll.logicCode === 'OTP_EXPIRED' || result.status === 401) {
+        setLoginState('expired');
+        setLoginError('验证码已过期，请重新获取二维码');
+        return;
+      }
+      setLoginState('otp');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendLoginDebug(`验证失败 ${message}`);
+      setLoginState('otp');
+      setLoginError(message);
+    } finally {
+      setLoginBusy(false);
+    }
+  }, [appendLoginDebug]);
+
+  const startWebLogin = useCallback((force = false) => {
+    if (webLoginActiveRef.current && !force) return;
+    webLoginActiveRef.current = true;
+    qrAcceptRef.current = false;
+    qrReceivedRef.current = false;
+    qrKeyRef.current = '';
+    webLoginDetectedRef.current = false;
+    lastLoginPollRef.current = '';
+    if (qrTimeoutRef.current) {
+      clearTimeout(qrTimeoutRef.current);
+      qrTimeoutRef.current = undefined;
+    }
+    if (qrExpiryTimerRef.current) {
+      clearTimeout(qrExpiryTimerRef.current);
+      qrExpiryTimerRef.current = undefined;
+    }
+    loginUidRef.current = undefined;
+    setLoginMode('web');
+    setQrData(null);
+    setQrExpired(false);
+    setWebLoginDetected(false);
+    setLoginState('idle');
+    setLoginError(undefined);
+    setLoginDebug([]);
+    setShowLogin(true);
+    setChecking(false);
+    stopLoginKeepAlive();
+    // Park the hidden WebView on a harmless same-origin page. The login page
+    // itself is loaded only when the user asks for a QR.
+    const host = hostRef.current;
+    if (host) {
+      void host.loadLoginPage().catch(() => undefined);
+    }
+    appendLoginDebug('登录页已打开：点刷新或下载，才会生成新二维码');
+  }, [appendLoginDebug]);
+
+  const onWebQr = useCallback((data: string | null, expired: boolean) => {
+    if (loginModeRef.current !== 'web') return;
+    if (!qrAcceptRef.current) return;
+    if (!data) {
+      setQrData(null);
+      return;
+    }
+    const key = `${data}|${expired ? 'expired' : 'live'}`;
+    if (key === qrKeyRef.current) return;
+    qrKeyRef.current = key;
+    setQrData(data);
+    setQrExpired(expired);
+    if (qrTimeoutRef.current) {
+      clearTimeout(qrTimeoutRef.current);
+      qrTimeoutRef.current = undefined;
+    }
+    if (expired) {
+      qrReceivedRef.current = true;
+      setLoginState('expired');
+      setLoginError('二维码已失效，点刷新重新获取');
+      appendLoginDebug('官方登录页状态：二维码已失效');
+      stopLoginKeepAlive();
+      return;
+    }
+    qrReceivedRef.current = true;
+    setLoginState('waiting');
+    setLoginError(undefined);
+    appendLoginDebug('新二维码已生成（约 60 秒内有效）');
+  }, [appendLoginDebug]);
+
+  const requestQr = useCallback(async () => {
+    qrAcceptRef.current = false;
+    qrReceivedRef.current = false;
+    qrKeyRef.current = '';
+    webLoginDetectedRef.current = false;
+    lastLoginPollRef.current = '';
+    if (qrTimeoutRef.current) {
+      clearTimeout(qrTimeoutRef.current);
+      qrTimeoutRef.current = undefined;
+    }
+    if (qrExpiryTimerRef.current) {
+      clearTimeout(qrExpiryTimerRef.current);
+      qrExpiryTimerRef.current = undefined;
+    }
+    loginUidRef.current = undefined;
+    loginFingerprintRef.current = '';
+    setQrData(null);
+    setQrExpired(false);
+    setWebLoginDetected(false);
+    setLoginState('loading');
+    setLoginError(undefined);
+    setLoginMode('web');
+    let host = hostRef.current;
+    for (let attempt = 0; attempt < 20 && !host; attempt += 1) {
+      await delay(150);
+      host = hostRef.current;
+    }
+    if (!host) {
+      setLoginState('error');
+      setLoginError('微信读书网页还没准备好，请稍后再试');
+      appendLoginDebug('刷新失败：微信读书网页还没准备好');
+      return;
+    }
+    appendLoginDebug('重新加载官方登录页，生成新二维码');
+    const keptAlive = await startLoginKeepAlive();
+    appendLoginDebug(`后台保活：${keptAlive ? '已启动' : '不可用'}`);
+    try {
+      await host.startLogin();
+      qrAcceptRef.current = true;
+      appendLoginDebug('官方登录页已加载，等待二维码');
+      qrTimeoutRef.current = setTimeout(() => {
+        if (qrReceivedRef.current) return;
+        stopLoginKeepAlive();
+        setLoginState('error');
+        setLoginError('二维码获取超时，请再点一次刷新');
+        appendLoginDebug('二维码获取超时');
+      }, 15_000);
+    } catch (error) {
+      stopLoginKeepAlive();
+      setLoginState('error');
+      setLoginError(error instanceof Error ? error.message : '刷新二维码失败');
+      appendLoginDebug(
+        `刷新失败：${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }, [appendLoginDebug]);
+
+  const onWebLoginUid = useCallback((uid: string) => {
+    if (!uid) return;
+    loginWebUidRef.current = uid;
+    appendLoginDebug(`捕获网页登录 UID：${uid.slice(0, 8)}…`);
+  }, [appendLoginDebug]);
+
+  const onWebLoginPoll = useCallback(
+    (info: {
+      succeed: boolean;
+      logicCode?: string;
+      errcode?: string;
+      errmsg?: string;
+    }) => {
+      const key = `${info.succeed}|${info.logicCode ?? ''}|${info.errcode ?? ''}`;
+      if (key === lastLoginPollRef.current) return;
+      lastLoginPollRef.current = key;
+      if (info.succeed) {
+        appendLoginDebug('官方网页轮询：登录成功，等待 Cookie 写入');
+        return;
+      }
+      if (info.logicCode === 'LOGIN_TIMEOUT') {
+        appendLoginDebug('官方网页轮询：LOGIN_TIMEOUT（二维码已失效）');
+        return;
+      }
+      if (info.logicCode === 'NEED_OTP') {
+        appendLoginDebug('官方网页轮询：需要 4 位验证码');
+        return;
+      }
+      if (info.logicCode) {
+        appendLoginDebug(`官方网页轮询：${info.logicCode}`);
+        return;
+      }
+      if (info.errcode) {
+        appendLoginDebug(
+          `官方网页轮询：errcode=${info.errcode} ${info.errmsg ?? ''}`.trim()
+        );
+        return;
+      }
+      appendLoginDebug('官方网页轮询：等待微信确认');
+    },
+    [appendLoginDebug]
+  );
+
+  const finishSessionLogin = useCallback(
+    async (poll: QrLoginPoll) => {
+      const host = hostRef.current;
+      if (!host) throw new Error('微信读书网页还没准备好');
+      if (qrExpiryTimerRef.current) {
+        clearTimeout(qrExpiryTimerRef.current);
+        qrExpiryTimerRef.current = undefined;
+      }
+      const cookies = await host.cookies();
+      appendLoginDebug('微信读书已确认，写入登录 Cookie');
+      await saveQrLoginCookies(poll, cookies.wr_fp ?? '');
+      appendLoginDebug('登录 Cookie 已写入，完成登录');
+      await finishRef.current();
+      appendLoginDebug('登录流程结束');
+    },
+    [appendLoginDebug]
+  );
+
+  const checkSessionLogin = useCallback(async () => {
+    const host = hostRef.current;
+    const uid = loginUidRef.current;
+    if (!host) {
+      appendLoginDebug('错误：微信读书网页还没准备好');
+      return;
+    }
+    if (!uid) {
+      appendLoginDebug('错误：没有二维码会话，请刷新二维码');
+      setLoginError('没有二维码会话，请刷新');
+      return;
+    }
+    setLoginBusy(true);
+    setLoginError(undefined);
+    appendLoginDebug(`GET /api/auth/getLoginInfo uid=${uid.slice(0, 8)}…`);
+    try {
+      const result = await checkQrLoginViaHost(host, uid);
+      const safe = result.poll.succeed
+        ? 'succeed=true（已拿到登录凭证）'
+        : result.text.replace(/\s+/g, ' ').slice(0, 500);
+      appendLoginDebug(`HTTP ${result.status} ${safe}`);
+      if (result.poll.succeed) {
+        await finishSessionLogin(result.poll);
+        return;
+      }
+      if (result.poll.logicCode === 'NEED_OTP') {
+        setLoginState('otp');
+        setLoginError(undefined);
+        appendLoginDebug('需要输入微信里的 4 位验证码');
+        return;
+      }
+      if (
+        result.poll.logicCode === 'LOGIN_TIMEOUT' ||
+        result.poll.logicCode === 'OTP_EXPIRED'
+      ) {
+        setQrExpired(true);
+        setLoginState('expired');
+        setLoginError('二维码已失效，请重新获取');
+        appendLoginDebug(`微信读书返回 ${result.poll.logicCode}`);
+        return;
+      }
+      if (result.status === 401) {
+        setQrExpired(true);
+        setLoginState('expired');
+        setLoginError('二维码已失效，请重新获取');
+        appendLoginDebug('查询返回 401，二维码已失效');
+        return;
+      }
+      setLoginState('waiting');
+      setLoginError('还没确认：请确认微信里已点“确认登录”，然后再点一次');
+      appendLoginDebug('查询未返回成功：还没确认');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendLoginDebug(`查询失败：${message}`);
+      setLoginError('还没确认或网络超时，请确认后再点一次');
+    } finally {
+      setLoginBusy(false);
+    }
+  }, [appendLoginDebug, finishSessionLogin]);
+
+  const checkWebLogin = useCallback(async () => {
+    const host = hostRef.current;
+    if (!host) {
+      appendLoginDebug('错误：微信读书网页还没准备好');
+      return;
+    }
+    setLoginBusy(true);
+    setLoginError(undefined);
+    appendLoginDebug('点击检查登录：读取官方网页写入的 Cookie');
+    try {
+      let all = await host.cookies();
+      appendLoginDebug(
+        `Cookie：wr_vid=${all.wr_vid ? '有' : '无'}，wr_skey=${
+          all.wr_skey ? '有' : '无'
+        }，wr_rt=${all.wr_rt ? '有' : '无'}，wr_fp=${all.wr_fp ? '有' : '无'}`
+      );
+      let loggedIn = Boolean(all.wr_vid && (all.wr_skey || all.wr_rt));
+      if (!loggedIn) {
+        appendLoginDebug(
+          webLoginDetectedRef.current
+            ? '网页已提示确认登录，等待 Cookie 写入后再读一次'
+            : '暂未读到登录 Cookie，等待 800ms 后重读一次'
+        );
+        await delay(800);
+        all = await host.cookies();
+        loggedIn = Boolean(all.wr_vid && (all.wr_skey || all.wr_rt));
+        appendLoginDebug(
+          `重读 Cookie：wr_vid=${all.wr_vid ? '有' : '无'}，wr_skey=${
+            all.wr_skey ? '有' : '无'
+          }`
+        );
+      }
+      if (!loggedIn) {
+        appendLoginDebug(
+          qrExpired
+            ? '二维码已失效，网页没有写入登录 Cookie。点下载或刷新重新生成。'
+            : '网页还没有写入登录 Cookie。请确认微信里已点“确认登录”，回到 WeRead 后等 2 秒再点一次。'
+        );
+        setLoginError(
+          qrExpired
+            ? '二维码已失效，请重新获取'
+            : '还没完成：请确认微信里已点确认，然后再点一次'
+        );
+        return;
+      }
+      appendLoginDebug('检测到登录 Cookie，开始完成登录');
+      await finishRef.current();
+      appendLoginDebug('登录流程结束');
+    } catch (error) {
+      appendLoginDebug(
+        `检查失败：${error instanceof Error ? error.message : String(error)}`
+      );
+      setLoginError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoginBusy(false);
+    }
+  }, [appendLoginDebug, qrExpired]);
+
+  const bootstrapWeb = useCallback(async () => {
+    const host = hostRef.current;
+    if (!host) return;
+    const cookies = await host.cookies();
+    const hasSession = Boolean(cookies.wr_vid && (cookies.wr_skey || cookies.wr_rt));
+    if (hasSession) {
+      if (statusRef.current.loggedIn) {
+        void loadShelf(true, Boolean(shelfRef.current));
+        void loadNotebooks(true);
+      } else {
+        appendLoginDebug('检测到已有登录 Cookie，请点击“检查登录状态”');
+        setShowLogin(true);
+        startWebLogin();
+        setLoginState('waiting');
+      }
+      return;
+    }
+    if (wereadKeyRef.current) {
+      setStatus((previous) => ({ ...previous, loggedIn: true }));
+      setChecking(false);
+      setShowLogin(false);
+      void loadShelf(true, Boolean(shelfRef.current));
+      void loadNotebooks(true);
+      return;
+    }
+    setChecking(false);
+    setShowLogin(true);
+    startWebLogin();
+  }, [appendLoginDebug, loadNotebooks, loadShelf, setStatus, startWebLogin]);
+
+  const onReady = useCallback(() => {
+    webReadyRef.current = true;
+    if (initializedRef.current && !bootstrappedRef.current) {
+      bootstrappedRef.current = true;
+      void bootstrapWeb();
+    }
+  }, [bootstrapWeb]);
+
+  const onCookieState = useCallback(
+    (state: { loggedIn: boolean; cookies: Record<string, string> }) => {
+      appendLoginDebug(
+        `Cookie 状态：${state.loggedIn ? '已登录' : '未登录'}（wr_vid=${
+          state.cookies.wr_vid ? '有' : '无'
+        }，wr_skey=${state.cookies.wr_skey ? '有' : '无'}，wr_rt=${
+          state.cookies.wr_rt ? '有' : '无'
+        }）`
+      );
+    },
+    [appendLoginDebug]
+  );
+
+  const onLoginDetected = useCallback(() => {
+    webLoginDetectedRef.current = true;
+    setWebLoginDetected(true);
+    appendLoginDebug('官方网页已确认登录并写入 Cookie，请点击“检查登录状态”完成');
+  }, [appendLoginDebug]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setWebMounted(true), 320);
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      await importDevelopmentState();
+      const [
+        savedSettings,
+        savedProfile,
+        savedShelf,
+        savedNotebooks,
+        savedStatus,
+        savedCustomFonts,
+        wKey,
+        lKey,
+      ] = await Promise.all([
+        dbGet<AppSettings>('settings'),
+        dbGet<Profile>('profile'),
+        dbGet<ShelfSnapshot>('shelf'),
+        dbGet<Notebook[]>('notebooks'),
+        dbGet<WeReadStatus>('status'),
+        dbGet<CustomFont[]>('customFonts'),
+        SecureStore.getItemAsync(WEREAD_KEY),
+        SecureStore.getItemAsync(LLM_KEY),
+      ]);
+      if (!alive) return;
+
+      const customFontList = savedCustomFonts ?? [];
+      setCustomFonts(customFontList);
+
+      let nextSettings = mergeSettings(DEFAULT_SETTINGS, savedSettings ?? undefined);
+      if (nextSettings.reader.font === 'custom' && nextSettings.reader.customFont) {
+        const active = customFontList.find((font) => font.key === nextSettings.reader.customFont);
+        if (active) {
+          // Do not block app startup on a potentially large custom font.
+          void Font.loadAsync({ [active.key]: { uri: active.uri } }).catch(() => {
+            const fallback = {
+              ...nextSettings,
+              reader: { ...nextSettings.reader, font: 'serif' as const, customFont: undefined },
+            };
+            settingsRef.current = fallback;
+            setSettings(fallback);
+            void dbSet('settings', fallback);
+          });
+        } else {
+          nextSettings = {
+            ...nextSettings,
+            reader: { ...nextSettings.reader, font: 'serif', customFont: undefined },
+          };
+          await dbSet('settings', nextSettings);
+        }
+      }
+      settingsRef.current = nextSettings;
+      setSettings(nextSettings);
+
+      wereadKeyRef.current = wKey ?? undefined;
+      setWereadKey(wKey ?? undefined);
+      let effectiveLlmKey = lKey ?? undefined;
+      if (!effectiveLlmKey && DEFAULT_LLM_KEY) {
+        effectiveLlmKey = DEFAULT_LLM_KEY;
+        await SecureStore.setItemAsync(LLM_KEY, DEFAULT_LLM_KEY).catch(() => undefined);
+      }
+      llmKeyRef.current = effectiveLlmKey;
+      setLlmKey(effectiveLlmKey);
+
+      const profile = savedProfile ?? {};
+      const cachedShelf = savedShelf ?? null;
+      const cachedNotebooks = savedNotebooks ?? [];
+      if (cachedShelf) {
+        shelfRef.current = cachedShelf;
+        setShelfState(cachedShelf);
+      }
+      if (cachedNotebooks.length) {
+        notebooksRef.current = cachedNotebooks;
+        setNotebooksState(cachedNotebooks);
+      }
+      const loggedIn = Boolean(wKey) || Boolean(savedStatus?.loggedIn);
+      const nextStatus: WeReadStatus = {
+        loggedIn,
+        hasApiKey: Boolean(wKey),
+        ...profile,
+        lastSyncAt: cachedShelf?.syncedAt,
+      };
+      statusRef.current = nextStatus;
+      setStatusState(nextStatus);
+      setShowLogin(!loggedIn);
+      setChecking(false);
+      initializedRef.current = true;
+
+      if (webReadyRef.current && !bootstrappedRef.current) {
+        bootstrappedRef.current = true;
+        void bootstrapWeb();
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [bootstrapWeb]);
+
+  const login = useCallback(() => {
+    startWebLogin();
+  }, [startWebLogin]);
+
+  const refreshQr = useCallback(async () => {
+    await requestQr();
+  }, [requestQr]);
+
+  const markLoginQrSaved = useCallback(async () => {
+    await markPendingLoginSaved();
+  }, []);
+
+  const checkLoginNow = useCallback(() => {
+    void checkLoginStatus();
+  }, [checkLoginStatus]);
+
+  const prepareQr = useCallback(async (data: string) => {
+    const host = hostRef.current;
+    if (!host || !data.startsWith('data:')) return data;
+    try {
+      return await host.upscaleQr(data, 720);
+    } catch {
+      return data;
+    }
+  }, []);
+
+  const relogin = useCallback(() => {
+    startWebLogin();
+  }, [startWebLogin]);
+
+  const logout = useCallback(async () => {
+    loginGenerationRef.current += 1;
+    loginUidRef.current = undefined;
+    stopLoginKeepAlive();
+    void clearPendingLogin();
+    setLoginState('idle');
+    setLoginError(undefined);
+    await CookieManager.clearAll().catch(() => undefined);
+    await SecureStore.deleteItemAsync(WEREAD_KEY).catch(() => undefined);
+    wereadKeyRef.current = undefined;
+    setWereadKey(undefined);
+    await Promise.all([
+      dbDelete('shelf'),
+      dbDelete('notebooks'),
+      dbDelete('profile'),
+      dbDelete('status'),
+    ]);
+    await Promise.all([dbDeletePrefix('book:'), dbDeletePrefix('chapter:'), dbDeletePrefix('messages:')]);
+    setShelf(null);
+    setNotebooks([]);
+    setDetail(null);
+    setSelectedBookId(undefined);
+    selectedBookIdRef.current = undefined;
+    agentBookIdRef.current = undefined;
+    setAgent(EMPTY_AGENT);
+    setAgentOpen(false);
+    setStats(null);
+    preloadRef.current = { active: false };
+    setPreloadState(null);
+    const nextStatus: WeReadStatus = { loggedIn: false, hasApiKey: false };
+    setStatus(nextStatus);
+    setShowLogin(true);
+    setSearchOpen(false);
+    setQrData(null);
+    setQrExpired(false);
+    setWebLoginDetected(false);
+    webLoginDetectedRef.current = false;
+    qrAcceptRef.current = false;
+    qrReceivedRef.current = false;
+    if (qrTimeoutRef.current) {
+      clearTimeout(qrTimeoutRef.current);
+      qrTimeoutRef.current = undefined;
+    }
+    if (qrExpiryTimerRef.current) {
+      clearTimeout(qrExpiryTimerRef.current);
+      qrExpiryTimerRef.current = undefined;
+    }
+    setChecking(false);
+    bootstrappedRef.current = true;
+    webLoginActiveRef.current = false;
+    startWebLogin(true);
+  }, [setAgent, setDetail, setNotebooks, setShelf, setStatus, startWebLogin]);
+
+  const loadBook = useCallback(
+    (bookId: string, force = false, full = false): Promise<BookDetail | null> => {
+      const existing = bookPromisesRef.current.get(bookId);
+      if (existing) return existing;
+      const work = (async (): Promise<BookDetail | null> => {
+        const cached =
+          detailRef.current?.book.bookId === bookId
+            ? detailRef.current
+            : await dbGet<BookDetail>(`book:${bookId}`);
+        const fresh = cached && Date.now() - cached.syncedAt < 10 * 60_000;
+        if (cached && fresh && !force && !full) {
+          setDetail(cached);
+          setSelectedBookId(bookId);
+          selectedBookIdRef.current = bookId;
+          return cached;
+        }
+        if (cached) {
+          setDetail(cached);
+          setSelectedBookId(bookId);
+          selectedBookIdRef.current = bookId;
+        } else {
+          setDetail(null);
+          setSelectedBookId(bookId);
+          selectedBookIdRef.current = bookId;
+        }
+        setDetailLoading(true);
+        try {
+          const shelfBook = shelfRef.current?.books.find((book) => book.bookId === bookId);
+          // Warm the reader HTML/session while the detail is in flight.
+          void weread.warmReader(
+            bookId,
+            shelfBook?.readerLink ?? cached?.book.readerLink
+          );
+          let next: BookDetail | undefined;
+          let lastError: unknown;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              const result = await weread.fetchBook(
+                bookId,
+                shelfBook ?? cached?.book,
+                full
+              );
+              if (!result.chapters.length && attempt === 0) {
+                lastError = new Error('章节列表为空');
+                await delay(600);
+                continue;
+              }
+              next = result;
+              break;
+            } catch (error) {
+              lastError = error;
+              if (attempt === 0) await delay(600);
+            }
+          }
+          if (!next) {
+            throw lastError instanceof Error ? lastError : new Error('书籍加载失败');
+          }
+          const meta = await getImportMeta(bookId);
+          if (meta) {
+            next.book = {
+              ...next.book,
+              imported: true,
+              importedChapters: meta.chapters,
+              importedChars: meta.chars,
+              importedAt: meta.importedAt,
+            };
+          }
+          setDetail(next);
+          setSelectedBookId(bookId);
+          selectedBookIdRef.current = bookId;
+          await dbSet(`book:${bookId}`, next);
+          return next;
+        } catch {
+          if (cached) {
+            setDetail(cached);
+            return cached;
+          }
+          return null;
+        } finally {
+          setDetailLoading(false);
+        }
+      })();
+      bookPromisesRef.current.set(bookId, work);
+      void work.finally(() => {
+        if (bookPromisesRef.current.get(bookId) === work) {
+          bookPromisesRef.current.delete(bookId);
+        }
+      });
+      return work;
+    },
+    [setDetail, weread]
+  );
+
+  const getChapter = useCallback(
+    (bookId: string, chapterUid: number, readerLink?: string) => {
+      const key = `chapter:${bookId}:${chapterUid}`;
+      const existing = chapterPromisesRef.current.get(key);
+      if (existing) return existing;
+      const work = (async () => {
+        const cached = await dbGet<ChapterContent>(key);
+        if (cached?.blocks?.length) return cached;
+        const content = await weread.getChapter(bookId, chapterUid, readerLink);
+        if (content.blocks.length) await dbSet(key, content);
+        return content;
+      })();
+      chapterPromisesRef.current.set(key, work);
+      void work.finally(() => {
+        if (chapterPromisesRef.current.get(key) === work) {
+          chapterPromisesRef.current.delete(key);
+        }
+      });
+      return work;
+    },
+    [weread]
+  );
+
+  const preloadBook = useCallback(
+    async (bookId: string) => {
+      const detail = await loadBook(bookId);
+      if (!detail || !detail.chapters.length || detail.book.imported) return;
+      const book = detail.book;
+      const currentIndex = detail.chapters.findIndex(
+        (chapter) => chapter.chapterUid === detail.progress?.chapterUid
+      );
+      const chapters =
+        currentIndex > 0
+          ? [
+              ...detail.chapters.slice(currentIndex),
+              ...detail.chapters.slice(0, currentIndex),
+            ]
+          : detail.chapters;
+      preloadRef.current = { bookId, active: true };
+      setPreloadState({
+        bookId,
+        done: 0,
+        total: chapters.length,
+        running: true,
+      });
+      let cursor = 0;
+      let done = 0;
+      const run = async () => {
+        while (preloadRef.current.active && preloadRef.current.bookId === bookId) {
+          const index = cursor;
+          cursor += 1;
+          if (index >= chapters.length) return;
+          const chapter = chapters[index];
+          try {
+            await getChapter(bookId, chapter.chapterUid, book.readerLink);
+          } catch {
+            // Keep going; the reader can retry a failed chapter.
+          }
+          done += 1;
+          setPreloadState((previous) =>
+            previous && previous.bookId === bookId
+              ? { ...previous, done }
+              : previous
+          );
+          await delay(450);
+        }
+      };
+      await Promise.all([run(), run()]);
+      setPreloadState((previous) =>
+        previous && previous.bookId === bookId
+          ? { ...previous, running: false }
+          : previous
+      );
+    },
+    [getChapter, loadBook]
+  );
+
+  const cancelPreload = useCallback(() => {
+    preloadRef.current = { ...preloadRef.current, active: false };
+    setPreloadState((previous) =>
+      previous ? { ...previous, running: false } : previous
+    );
+  }, []);
+
+  const updateReadingProgress = useCallback(
+    (bookId: string, chapterUid: number) => {
+      const current = detailRef.current;
+      if (current && current.book.bookId === bookId) {
+        const index = current.chapters.findIndex((item) => item.chapterUid === chapterUid);
+        if (index >= 0) {
+          const progress = Math.round(((index + 1) / current.chapters.length) * 100);
+          const next: BookDetail = {
+            ...current,
+            progress: {
+              progress,
+              chapterUid,
+              chapterTitle: current.chapters[index]?.title,
+              readingTime: current.progress?.readingTime,
+              updateTime: Math.floor(Date.now() / 1000),
+            },
+          };
+          setDetail(next);
+          void dbSet(`book:${bookId}`, next);
+        }
+      }
+      const currentShelf = shelfRef.current;
+      if (currentShelf) {
+        const nextShelf: ShelfSnapshot = {
+          ...currentShelf,
+          books: currentShelf.books.map((book) =>
+            book.bookId === bookId
+              ? {
+                  ...book,
+                  progress:
+                    detailRef.current?.progress?.progress ?? book.progress,
+                  readUpdateTime: Math.floor(Date.now() / 1000),
+                }
+              : book
+          ),
+        };
+        setShelf(nextShelf);
+        void dbSet('shelf', nextShelf);
+      }
+      void dbGet<number[]>(`read:${bookId}`).then((list) => {
+        const read = new Set(list ?? []);
+        if (read.has(chapterUid)) return;
+        read.add(chapterUid);
+        void dbSet(`read:${bookId}`, [...read]);
+      });
+    },
+    [setDetail, setShelf]
+  );
+
+  const reportReadingTime = useCallback(
+    async (bookId: string, seconds: number, fallback?: ReadingTimePosition) => {
+      const amount = Math.max(0, Math.floor(seconds));
+      if (!amount) return false;
+      const known =
+        detailRef.current?.book.bookId === bookId
+          ? detailRef.current.book
+          : shelfRef.current?.books.find((item) => item.bookId === bookId);
+      if (known?.imported) return false;
+      setReadingSync({ state: 'syncing' });
+      try {
+        const result = await weread.reportReadingTime(bookId, amount, fallback);
+        if (!result.accepted) {
+          setReadingSync({ state: 'error', at: Date.now(), message: '未被微信读书接受' });
+          return false;
+        }
+        const current = detailRef.current;
+        if (current && current.book.bookId === bookId) {
+          const next: BookDetail = {
+            ...current,
+            book: {
+              ...current.book,
+              readingTime: (current.book.readingTime ?? 0) + amount,
+            },
+            progress: current.progress
+              ? {
+                  ...current.progress,
+                  readingTime: (current.progress.readingTime ?? 0) + amount,
+                }
+              : current.progress,
+          };
+          setDetail(next);
+          void dbSet(`book:${bookId}`, next);
+        }
+        setReadingSync({ state: 'ok', at: Date.now() });
+        return true;
+      } catch (error) {
+        setReadingSync({
+          state: 'error',
+          at: Date.now(),
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+    },
+    [setDetail, weread]
+  );
+
+  const importBook = useCallback(
+    async (bookId: string, title?: string) => {
+      const meta = await importBookText(bookId, title);
+      if (!meta) return null;
+      const current = detailRef.current;
+      if (current && current.book.bookId === bookId) {
+        const next: BookDetail = {
+          ...current,
+          book: {
+            ...current.book,
+            imported: true,
+            importedChapters: meta.chapters,
+            importedChars: meta.chars,
+            importedAt: meta.importedAt,
+          },
+        };
+        setDetail(next);
+        void dbSet(`book:${bookId}`, next);
+      }
+      return meta;
+    },
+    [setDetail]
+  );
+
+  const removeImport = useCallback(
+    async (bookId: string) => {
+      await removeImportFile(bookId);
+      const current = detailRef.current;
+      if (current && current.book.bookId === bookId) {
+        const next: BookDetail = {
+          ...current,
+          book: {
+            ...current.book,
+            imported: false,
+            importedChapters: undefined,
+            importedChars: undefined,
+            importedAt: undefined,
+          },
+        };
+        setDetail(next);
+        void dbSet(`book:${bookId}`, next);
+      }
+    },
+    [setDetail]
+  );
+
+  const updateSettings = useCallback(async (patch: SettingsPatch) => {
+    const incoming = patch.llm?.apiKey?.trim();
+    if (incoming) {
+      await SecureStore.setItemAsync(LLM_KEY, incoming);
+      llmKeyRef.current = incoming;
+      setLlmKey(incoming);
+    }
+    const next = mergeSettings(settingsRef.current, patch);
+    settingsRef.current = next;
+    setSettings(next);
+    await dbSet('settings', next);
+    return settingsView(next, Boolean(wereadKeyRef.current), Boolean(llmKeyRef.current));
+  }, []);
+
+  const addCustomFont = useCallback(
+    async (font: CustomFont) => {
+      const list = [
+        ...customFontsRef.current.filter((item) => item.key !== font.key),
+        font,
+      ];
+      setCustomFonts(list);
+      await dbSet('customFonts', list);
+      await Font.loadAsync({ [font.key]: { uri: font.uri } }).catch(() => undefined);
+    },
+    [setCustomFonts]
+  );
+
+  const applyCustomFont = useCallback(
+    async (key: string) => {
+      const font = customFontsRef.current.find((item) => item.key === key);
+      if (!font) return;
+      if (!Font.isLoaded(font.key)) {
+        await Font.loadAsync({ [font.key]: { uri: font.uri } });
+      }
+      await updateSettings({ reader: { font: 'custom', customFont: key } });
+    },
+    [updateSettings]
+  );
+
+  const removeCustomFont = useCallback(
+    async (key: string) => {
+      const font = customFontsRef.current.find((item) => item.key === key);
+      if (font) await deleteFontFile(font.uri);
+      await Font.unloadAsync(key).catch(() => undefined);
+      const list = customFontsRef.current.filter((item) => item.key !== key);
+      setCustomFonts(list);
+      await dbSet('customFonts', list);
+      if (
+        settingsRef.current.reader.font === 'custom' &&
+        settingsRef.current.reader.customFont === key
+      ) {
+        await updateSettings({ reader: { font: 'serif', customFont: undefined } });
+      }
+    },
+    [setCustomFonts, updateSettings]
+  );
+
+  const clearLlmKey = useCallback(async () => {
+    await SecureStore.deleteItemAsync(LLM_KEY).catch(() => undefined);
+    llmKeyRef.current = undefined;
+    setLlmKey(undefined);
+  }, []);
+
+  const refreshWereadKey = useCallback(async () => {
+    try {
+      const key = await weread.getApiKey();
+      if (key) {
+        await SecureStore.setItemAsync(WEREAD_KEY, key);
+        wereadKeyRef.current = key;
+        setWereadKey(key);
+        setStatus((previous) => ({ ...previous, hasApiKey: true }));
+      }
+    } catch {
+      // The QR gate remains available.
+    }
+  }, [setStatus, weread]);
+
+  const loadStats = useCallback(async () => {
+    if (statsLoadingRef.current) return;
+    statsLoadingRef.current = true;
+    try {
+      setStats(await weread.fetchReadingStats('monthly'));
+    } finally {
+      statsLoadingRef.current = false;
+    }
+  }, [weread]);
+
+  const selectAgentBook = useCallback(
+    async (bookId: string) => {
+      agentBookIdRef.current = bookId;
+      const messages = (await dbGet<AgentMessage[]>(`messages:${bookId}`)) ?? [];
+      const book =
+        detailRef.current?.book.bookId === bookId
+          ? detailRef.current.book
+          : shelfRef.current?.books.find((item) => item.bookId === bookId);
+      setAgent({
+        running: false,
+        phase: 'idle',
+        bookId,
+        bookTitle: book?.title,
+        messages,
+      });
+      setAgentOpen(true);
+    },
+    [setAgent]
+  );
+
+  const openAgent = useCallback(
+    async (bookId?: string) => {
+      const target =
+        bookId ??
+        selectedBookIdRef.current ??
+        shelfRef.current?.books.find(isReading)?.bookId ??
+        shelfRef.current?.books[0]?.bookId;
+      if (!target) {
+        setAgentOpen(true);
+        return;
+      }
+      await selectAgentBook(target);
+    },
+    [selectAgentBook]
+  );
+
+  const closeAgent = useCallback(() => setAgentOpen(false), []);
+
+  const ask = useCallback(
+    async (question: string) => {
+      const bookId = agentRef.current.bookId ?? agentBookIdRef.current;
+      if (!bookId || agentRef.current.running) return;
+      const clean = question.trim() || '给我一张共读卡。';
+      const detail = await loadBook(bookId);
+      if (!detail) {
+        const failed: AgentMessage = {
+          id: `${Date.now()}-error`,
+          role: 'assistant',
+          content: '这本书暂时读不到。',
+          createdAt: Date.now(),
+          pending: false,
+          error: true,
+        };
+        setAgent((previous) => ({
+          ...previous,
+          running: false,
+          phase: 'error',
+          messages: mergeMessage(previous.messages, failed),
+        }));
+        return;
+      }
+      const now = Date.now();
+      const userMessage: AgentMessage = {
+        id: `${now}-user`,
+        role: 'user',
+        content: clean,
+        createdAt: now,
+      };
+      const assistant: AgentMessage = {
+        id: `${now}-assistant`,
+        role: 'assistant',
+        content: '',
+        createdAt: now + 1,
+        pending: true,
+      };
+      const baseMessages = mergeMessage(
+        mergeMessage(agentRef.current.messages, userMessage),
+        assistant
+      );
+      // Debug traces stay in memory for the current session; persisting every
+      // prompt/tool result would make each message array write far too large.
+      const persistMessages = (messages: AgentMessage[]) => {
+        void dbSet(
+          `messages:${bookId}`,
+          messages.map((message) => ({ ...message, debug: undefined }))
+        );
+      };
+      setAgent({
+        running: true,
+        phase: 'syncing',
+        bookId,
+        bookTitle: detail.book.title,
+        messages: baseMessages,
+      });
+      persistMessages(baseMessages);
+
+      const onUpdate = (message: AgentMessage) => {
+        setAgent((previous) => {
+          const messages = mergeMessage(previous.messages, message);
+          persistMessages(messages);
+          return { ...previous, messages };
+        });
+      };
+      const onPhase = (phase: AgentState['phase']) => {
+        setAgent((previous) => ({ ...previous, phase }));
+      };
+
+      try {
+        const final = await runner.run({
+          bookId,
+          question: clean,
+          detail,
+          settings: settingsRef.current,
+          apiKey: llmKeyRef.current,
+          assistant,
+          shelf: shelfRef.current?.books ?? [],
+          onUpdate,
+          onPhase,
+        });
+        setAgent((previous) => {
+          const messages = mergeMessage(previous.messages, final);
+          persistMessages(messages);
+          return { ...previous, running: false, phase: 'done', messages };
+        });
+      } catch (error) {
+        const failed: AgentMessage = {
+          ...assistant,
+          content: error instanceof Error ? error.message : String(error),
+          pending: false,
+          error: true,
+        };
+        setAgent((previous) => {
+          const messages = mergeMessage(previous.messages, failed);
+          persistMessages(messages);
+          return { ...previous, running: false, phase: 'error', messages };
+        });
+      }
+    },
+    [loadBook, runner, setAgent]
+  );
+
+  const startCoReading = useCallback(
+    () =>
+      ask('先给我一张共读卡：这本书在讲什么、我的划线集中在哪、接下来读哪一章、再给我三个追问。'),
+    [ask]
+  );
+
+  const clearChat = useCallback(async () => {
+    const bookId = agentRef.current.bookId;
+    if (!bookId) return;
+    await dbDelete(`messages:${bookId}`);
+    setAgent((previous) => ({ ...previous, messages: [] }));
+  }, [setAgent]);
+
+  const settingsValue = useMemo(
+    () => settingsView(settings, Boolean(wereadKey), Boolean(llmKey)),
+    [llmKey, settings, wereadKey]
+  );
+
+  const agentBook = useMemo(() => {
+    const id = agent.bookId;
+    if (!id) return undefined;
+    if (detail?.book.bookId === id) return detail.book;
+    return shelf?.books.find((book) => book.bookId === id);
+  }, [agent.bookId, detail, shelf]);
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      checking,
+      loginBusy,
+      status,
+      showLogin,
+      searchOpen,
+      setSearchOpen,
+      qrData,
+      qrExpired,
+      webLoginDetected,
+      loginState,
+      loginMode,
+      loginError,
+      loginDebug,
+      settings: settingsValue,
+      shelf,
+      loadingShelf,
+      notebooks,
+      loadingNotebooks,
+      detail,
+      detailLoading,
+      selectedBookId,
+      stats,
+      agent,
+      agentOpen,
+      agentBook,
+      customFonts,
+      readingSync,
+      preloadState,
+      login,
+      webLogin: startWebLogin,
+      refreshQr,
+      logLogin: appendLoginDebug,
+      markLoginQrSaved,
+      checkLoginNow,
+      checkLoginStatus,
+      checkWebLogin,
+      checkSessionLogin,
+      submitLoginOtp,
+      prepareQr,
+      logout,
+      relogin,
+      refreshShelf: () => loadShelf(true),
+      refreshNotebooks: () => loadNotebooks(true),
+      loadBook,
+      getChapter,
+      preloadBook,
+      cancelPreload,
+      updateReadingProgress,
+      reportReadingTime,
+      importBook,
+      removeImport,
+      updateSettings,
+      clearLlmKey,
+      refreshWereadKey,
+      loadStats,
+      addCustomFont,
+      removeCustomFont,
+      applyCustomFont,
+      openAgent,
+      selectAgentBook,
+      closeAgent,
+      ask,
+      startCoReading,
+      clearChat,
+    }),
+    [
+      agent,
+      agentBook,
+      agentOpen,
+      appendLoginDebug,
+      ask,
+      checking,
+      checkLoginNow,
+      checkLoginStatus,
+      checkWebLogin,
+      checkSessionLogin,
+      clearChat,
+      clearLlmKey,
+      closeAgent,
+      customFonts,
+      detail,
+      detailLoading,
+      getChapter,
+      preloadBook,
+      cancelPreload,
+      importBook,
+      loadBook,
+      loadNotebooks,
+      loadShelf,
+      loadStats,
+      loadingNotebooks,
+      loadingShelf,
+      login,
+      loginBusy,
+      loginDebug,
+      loginError,
+      loginMode,
+      loginState,
+      logout,
+      markLoginQrSaved,
+      notebooks,
+      openAgent,
+      prepareQr,
+      qrData,
+      qrExpired,
+      webLoginDetected,
+      readingSync,
+      preloadState,
+      preloadBook,
+      cancelPreload,
+      refreshQr,
+      refreshWereadKey,
+      relogin,
+      removeCustomFont,
+      removeImport,
+      selectAgentBook,
+      selectedBookId,
+      settingsValue,
+      shelf,
+      showLogin,
+      searchOpen,
+      startCoReading,
+      startWebLogin,
+      stats,
+      status,
+      submitLoginOtp,
+      addCustomFont,
+      applyCustomFont,
+      updateReadingProgress,
+      reportReadingTime,
+      updateSettings,
+    ]
+  );
+
+  return (
+    <AppContext.Provider value={value}>
+      {webMounted ? (
+        <WebViewHost
+          ref={hostRef}
+          onQr={onWebQr}
+          onLoginUid={onWebLoginUid}
+          onLoginPoll={onWebLoginPoll}
+          onCookieState={onCookieState}
+          onLoginDetected={onLoginDetected}
+          onReady={onReady}
+        />
+      ) : null}
+      {children}
+    </AppContext.Provider>
+  );
+}
+
+export function useApp(): AppContextValue {
+  const value = useContext(AppContext);
+  if (!value) throw new Error('useApp must be used inside AppProvider');
+  return value;
+}

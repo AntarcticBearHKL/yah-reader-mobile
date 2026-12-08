@@ -1,0 +1,544 @@
+import type {
+  AgentDebug,
+  AgentDebugCall,
+  AgentDebugMessage,
+  AgentDebugStep,
+  AgentDebugTool,
+  AgentMessage,
+  AgentToolCall,
+  AppSettings,
+  Book,
+  BookDetail,
+  ReadingSettings,
+} from '@/types';
+import { readImportedChapter, searchImportedText } from './import';
+import { chat, type LlmMessage, type LlmResult, type LlmTool } from './llm';
+import { TOOL_META } from './tools';
+import type { WereadClient } from './weread';
+
+export const SYSTEM_PROMPT = `你是 WeRead，一个坐在读者旁边的中文共读搭子。
+
+你的工作不是替读者读书，而是帮他看清自己读到了哪里、在意什么、下一步该读什么。
+
+规则：
+1. 只根据给出的书籍资料、目录、读者本人的划线/想法、热门划线、公开书评回答。没有依据时直接说没有看到，不要编造原文。
+2. 严格区分三种材料：读者的划线/想法（“你”）、热门划线（“很多读者”）、公开书评（“别人”）。不要把热门划线说成读者自己的。
+3. 引用原文时尽量注明章节名；不确定章节就不写章节。
+4. 回答要短、具体、有判断。不要写营销文案，不要用“首先/其次/最后”堆结构。
+5. 如果读者问的是“这本书讲什么”，先给一句判断，再给两三条依据；不要复述简介。
+6. 如果读者问“我读到哪了”，给进度、当前章节、剩余章节和一个具体的下一步。
+7. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
+8. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
+9. 需要更多材料时调用工具；不要凭空猜测。最多调用 8 次工具。
+10. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
+
+const PROMPT_LIMIT = 40_000;
+const MESSAGE_LIMIT = 6_000;
+const ARGUMENT_LIMIT = 4_000;
+const RESULT_LIMIT = 4_000;
+const RESPONSE_LIMIT = 8_000;
+const ERROR_LIMIT = 1_500;
+
+function capForDebug(text: string, limit: number): { text: string; truncated: boolean } {
+  const value = text ?? '';
+  return value.length > limit
+    ? { text: `${value.slice(0, limit)}…`, truncated: true }
+    : { text: value, truncated: false };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function formatHours(seconds?: number): string {
+  const value = Math.max(0, Math.round(seconds ?? 0));
+  if (!value) return '还没有记录';
+  const hours = Math.floor(value / 3600);
+  const minutes = Math.round((value % 3600) / 60);
+  if (hours > 0) return `${hours} 小时 ${minutes} 分钟`;
+  return `${minutes} 分钟`;
+}
+
+function formatRating(value?: number): string {
+  if (!value) return '暂无评分';
+  let rating = value;
+  while (rating > 100) rating /= 10;
+  return `${rating.toFixed(1)}%`;
+}
+
+function clip(text: string, length: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > length ? `${clean.slice(0, length)}…` : clean;
+}
+
+function truncateNumber(value?: number): string {
+  const number = Number(value ?? 0);
+  if (!Number.isFinite(number) || number <= 0) return '0';
+  if (number >= 100_000_000) return `${(number / 100_000_000).toFixed(1)} 亿`;
+  if (number >= 10_000) return `${(number / 10_000).toFixed(1)} 万`;
+  return String(Math.round(number));
+}
+
+export interface AgentRunOptions {
+  bookId: string;
+  question: string;
+  detail: BookDetail;
+  settings: AppSettings;
+  apiKey?: string;
+  assistant: AgentMessage;
+  shelf: Book[];
+  onUpdate: (message: AgentMessage) => void;
+  onPhase: (phase: 'thinking' | 'tools' | 'writing' | 'done' | 'error') => void;
+}
+
+interface AgentRunInternal extends AgentRunOptions {
+  debug: AgentDebug;
+  userMessage: string;
+}
+
+export class AgentRunner {
+  constructor(private readonly weread: WereadClient) {}
+
+  private enabledTools(settings: AppSettings): LlmTool[] {
+    return TOOL_META.filter((tool) => settings.tools[tool.name] !== false).map((tool) => ({
+      type: 'function',
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+      },
+    }));
+  }
+
+  private toolLabel(name: string): string {
+    return TOOL_META.find((tool) => tool.name === name)?.label ?? name;
+  }
+
+  private debugToolList(settings: AppSettings): AgentDebugTool[] {
+    return TOOL_META.map((tool) => ({
+      name: tool.name,
+      label: tool.label,
+      description: tool.description,
+      enabled: settings.tools[tool.name] !== false,
+    }));
+  }
+
+  private createDebug(settings: AppSettings, userMessage: string): AgentDebug {
+    const prompt = capForDebug(userMessage, PROMPT_LIMIT);
+    return {
+      startedAt: Date.now(),
+      model: {
+        baseUrl: settings.llm.baseUrl,
+        model: settings.llm.model,
+        temperature: settings.llm.temperature,
+        maxTokens: settings.llm.maxTokens,
+        maxToolCalls: settings.reading.maxToolCalls,
+      },
+      systemPrompt: SYSTEM_PROMPT,
+      userMessage: prompt.text,
+      userMessageTruncated: prompt.truncated,
+      tools: this.debugToolList(settings),
+      steps: [],
+    };
+  }
+
+  private debugMessage(message: LlmMessage): AgentDebugMessage {
+    const content = capForDebug(message.content ?? '', MESSAGE_LIMIT);
+    const toolCalls = message.tool_calls?.map((call) => ({
+      id: call.id,
+      name: call.function.name,
+      arguments: capForDebug(call.function.arguments ?? '', ARGUMENT_LIMIT).text,
+    }));
+    const toolArgumentsTruncated = (message.tool_calls ?? []).some(
+      (call) => (call.function.arguments ?? '').length > ARGUMENT_LIMIT
+    );
+    return {
+      role: message.role,
+      content: content.text,
+      toolCalls,
+      toolCallId: message.tool_call_id,
+      truncated: content.truncated || toolArgumentsTruncated,
+    };
+  }
+
+  private noteContext(detail: BookDetail, settings: ReadingSettings): string {
+    const lines: string[] = [];
+    const budget = Math.max(8, Math.min(80, settings.contextNotes));
+    const highlights = detail.highlights.slice(0, budget);
+    const thoughts = detail.thoughts.slice(0, Math.min(30, budget));
+    if (highlights.length) {
+      lines.push('【读者的划线】');
+      for (const item of highlights) {
+        lines.push(`- ${item.chapterTitle ? `[${item.chapterTitle}] ` : ''}${clip(item.markText, 180)}`);
+      }
+    } else {
+      lines.push('【读者的划线】这本书还没有划线。');
+    }
+    if (thoughts.length) {
+      lines.push('【读者的想法】');
+      for (const item of thoughts) {
+        lines.push(
+          `- ${item.chapterName ? `[${item.chapterName}] ` : ''}${item.abstract ? `原文：${clip(item.abstract, 110)}；` : ''}想法：${clip(item.content, 160)}`
+        );
+      }
+    }
+    if (detail.popular.length) {
+      lines.push('【热门划线（很多读者，不等于读者本人）】');
+      for (const item of detail.popular.slice(0, 8)) {
+        lines.push(
+          `- ${item.chapterTitle ? `[${item.chapterTitle}] ` : ''}${clip(item.markText, 150)}（${item.totalCount ?? 0} 人划线）`
+        );
+      }
+    }
+    if (settings.includePublicReviews && detail.reviews.length) {
+      lines.push('【公开书评（别人）】');
+      for (const item of detail.reviews.slice(0, 5)) {
+        lines.push(`- ${item.authorName ?? '读者'}：${clip(item.content, 220)}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  private bookContext(detail: BookDetail, settings: AppSettings): string {
+    const { book, chapters, progress } = detail;
+    const lines: string[] = [];
+    lines.push('【书籍信息】');
+    lines.push(`书名：${book.title}`);
+    lines.push(`作者：${book.author}${book.translator ? `；译者：${book.translator}` : ''}`);
+    if (book.publisher || book.publishTime) {
+      lines.push(`版本：${book.publisher ?? '未知出版社'} ${book.publishTime ?? ''}`.trim());
+    }
+    if (book.isbn) lines.push(`ISBN：${book.isbn}`);
+    if (book.wordCount) lines.push(`字数：${truncateNumber(book.wordCount)}`);
+    lines.push(
+      `评分：${formatRating(book.rating)}${book.ratingCount ? `（${truncateNumber(book.ratingCount)} 人评价）` : ''}`
+    );
+    if (book.category) lines.push(`分类：${book.category}`);
+    if (book.intro) lines.push(`简介：${clip(book.intro, 600)}`);
+    lines.push('');
+    lines.push('【阅读进度】');
+    lines.push(
+      `进度：${progress?.progress ?? book.progress ?? 0}%${progress?.chapterTitle ? `；当前章节：${progress.chapterTitle}` : ''}`
+    );
+    lines.push(`累计阅读：${formatHours(progress?.readingTime ?? book.readingTime)}`);
+    lines.push(`目录：${chapters.length} 章`);
+    lines.push('');
+    if (chapters.length) {
+      lines.push('【目录】');
+      const head = chapters.slice(0, 90);
+      for (const chapter of head) {
+        lines.push(
+          `${'  '.repeat(Math.max(0, chapter.level - 1))}- [${chapter.chapterUid}] ${chapter.title}${chapter.wordCount ? `（${truncateNumber(chapter.wordCount)} 字）` : ''}`
+        );
+      }
+      if (chapters.length > head.length) lines.push(`……还有 ${chapters.length - head.length} 章`);
+      lines.push('');
+    }
+    lines.push(this.noteContext(detail, settings.reading));
+    lines.push('');
+    lines.push(
+      '【正文】如果读者导入过这本书的正文，可以用 search_imported_text / read_imported_chapter 读原文；也可以用 read_book_chapter 读取当前账号有权限的章节。不要编造没有读过的内容。'
+    );
+    return lines.join('\n');
+  }
+
+  private async executeTool(
+    name: string,
+    args: Record<string, unknown>,
+    bookId: string,
+    detail: BookDetail,
+    shelf: Book[]
+  ): Promise<unknown> {
+    const targetBookId =
+      typeof args.bookId === 'string' && args.bookId.trim() ? args.bookId.trim() : bookId;
+    const targetDetail =
+      targetBookId === bookId ? detail : await this.weread.fetchBook(targetBookId);
+    switch (name) {
+      case 'get_book_info':
+        return {
+          book: targetDetail.book,
+          progress: targetDetail.progress,
+          chapterCount: targetDetail.chapters.length,
+        };
+      case 'get_chapters':
+        return {
+          bookId: targetBookId,
+          count: targetDetail.chapters.length,
+          chapters: targetDetail.chapters.slice(0, 220),
+        };
+      case 'get_progress':
+        return {
+          bookId: targetBookId,
+          title: targetDetail.book.title,
+          progress: targetDetail.progress?.progress ?? targetDetail.book.progress ?? 0,
+          chapterTitle: targetDetail.progress?.chapterTitle,
+          readingTime: targetDetail.progress?.readingTime ?? targetDetail.book.readingTime,
+          updateTime: targetDetail.progress?.updateTime,
+          chapters: targetDetail.chapters.length,
+        };
+      case 'get_my_notes': {
+        const limit = Math.max(1, Math.min(120, Number(args.limit) || 40));
+        return {
+          highlights: targetDetail.highlights.slice(0, limit).map((item) => ({
+            chapter: item.chapterTitle,
+            text: item.markText,
+            createTime: item.createTime,
+          })),
+          thoughts: targetDetail.thoughts.slice(0, Math.min(40, limit)).map((item) => ({
+            chapter: item.chapterName,
+            quote: item.abstract,
+            content: item.content,
+            star: item.star,
+          })),
+        };
+      }
+      case 'get_popular_highlights':
+        return targetDetail.popular.slice(0, 20);
+      case 'get_public_reviews': {
+        const limit = Math.max(1, Math.min(20, Number(args.limit) || 8));
+        return targetDetail.reviews.slice(0, limit);
+      }
+      case 'search_library': {
+        const keyword = String(args.keyword ?? '').trim().toLowerCase();
+        const limit = Math.max(1, Math.min(20, Number(args.limit) || 8));
+        return shelf
+          .filter(
+            (book) =>
+              book.title.toLowerCase().includes(keyword) ||
+              book.author.toLowerCase().includes(keyword)
+          )
+          .slice(0, limit)
+          .map((book) => ({
+            bookId: book.bookId,
+            title: book.title,
+            author: book.author,
+            progress: book.progress,
+            notes: book.noteCount,
+            finished: book.finishReading,
+          }));
+      }
+      case 'get_reading_stats': {
+        const mode = String(args.mode ?? 'monthly');
+        const stats = await this.weread.fetchReadingStats(mode);
+        if (!stats) return { error: '阅读统计暂时不可用' };
+        return stats;
+      }
+      case 'search_imported_text': {
+        const query = String(args.query ?? '').trim();
+        if (!query) return { error: 'query 不能为空' };
+        const limit = Math.max(1, Math.min(20, Number(args.limit) || 6));
+        const results = await searchImportedText(targetBookId, query, limit);
+        return results.length ? results : { message: '没有在导入的正文里找到这个短语。' };
+      }
+      case 'read_imported_chapter': {
+        const index = Number(args.index);
+        if (!Number.isFinite(index)) return { error: 'index 必须是数字' };
+        const maxChars = Math.max(500, Math.min(40_000, Number(args.maxChars) || 12_000));
+        const chapter = await readImportedChapter(targetBookId, index, maxChars);
+        return chapter ?? { error: '没有找到这一章，或者读者还没有导入正文。' };
+      }
+      case 'read_book_chapter': {
+        const chapterUid = Number(args.chapterUid);
+        if (!Number.isFinite(chapterUid)) return { error: 'chapterUid 必须是数字' };
+        const maxChars = Math.max(500, Math.min(40_000, Number(args.maxChars) || 12_000));
+        const content = await this.weread.getChapter(
+          targetBookId,
+          chapterUid,
+          targetDetail.book.readerLink
+        );
+        const text = content.blocks
+          .map((block) => (block.type === 'img' ? '[图片]' : block.text ?? ''))
+          .filter(Boolean)
+          .join('\n\n')
+          .slice(0, maxChars);
+        return {
+          bookId: targetBookId,
+          chapterUid,
+          title: targetDetail.chapters.find((item) => item.chapterUid === chapterUid)?.title,
+          text: text || '这一章没有可读正文。',
+        };
+      }
+      default:
+        return { error: `未知工具：${name}` };
+    }
+  }
+
+  private async runLlm(options: AgentRunInternal): Promise<AgentMessage> {
+    const { bookId, detail, settings, apiKey, assistant, shelf, onUpdate, onPhase, debug, userMessage } = options;
+    if (!apiKey) throw new Error('还没有配置模型 API key');
+    const tools = this.enabledTools(settings);
+    const messages: LlmMessage[] = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: userMessage },
+    ];
+    const calls: AgentToolCall[] = [];
+    let content = '';
+    let logged = messages.length;
+    let lastUsage: unknown;
+
+    for (let step = 0; step < Math.max(1, settings.reading.maxToolCalls); step += 1) {
+      const stepDebug: AgentDebugStep = {
+        round: step + 1,
+        messages: messages.slice(logged).map((message) => this.debugMessage(message)),
+        calls: [],
+      };
+      logged = messages.length;
+      debug.steps.push(stepDebug);
+      onPhase('thinking');
+      const started = Date.now();
+      let result: LlmResult;
+      try {
+        result = await chat(settings.llm, apiKey, messages, tools);
+      } catch (error) {
+        stepDebug.durationMs = Date.now() - started;
+        stepDebug.error = capForDebug(errorMessage(error), ERROR_LIMIT).text;
+        debug.error = stepDebug.error;
+        debug.finishedAt = Date.now();
+        assistant.debug = debug;
+        onUpdate({ ...assistant });
+        throw error;
+      }
+      stepDebug.durationMs = Date.now() - started;
+      const response = capForDebug(result.content, RESPONSE_LIMIT);
+      stepDebug.response = response.text;
+      stepDebug.responseTruncated = response.truncated;
+      stepDebug.usage = result.usage;
+      lastUsage = result.usage;
+      content = result.content.trim();
+      if (!result.toolCalls.length) {
+        assistant.debug = debug;
+        onUpdate({ ...assistant });
+        break;
+      }
+
+      messages.push({
+        role: 'assistant',
+        content: result.content,
+        tool_calls: result.toolCalls,
+      });
+
+      for (const call of result.toolCalls) {
+        const name = call.function.name;
+        const label = this.toolLabel(name);
+        let args: Record<string, unknown> = {};
+        try {
+          args = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+        } catch {
+          args = {};
+        }
+        const argument = capForDebug(call.function.arguments ?? '', ARGUMENT_LIMIT);
+        const debugCall: AgentDebugCall = {
+          id: call.id,
+          name,
+          label,
+          arguments: argument.text,
+          argumentsTruncated: argument.truncated,
+          status: 'done',
+        };
+        stepDebug.calls.push(debugCall);
+
+        const entry: AgentToolCall = { name, label, status: 'running' };
+        calls.push(entry);
+        assistant.tools = [...calls];
+        assistant.debug = debug;
+        onUpdate({ ...assistant });
+        onPhase('tools');
+
+        const toolStarted = Date.now();
+        let output: unknown;
+        try {
+          output = await this.executeTool(name, args, bookId, detail, shelf);
+          entry.status = 'done';
+          entry.durationMs = Date.now() - toolStarted;
+          const serialized = JSON.stringify(output) ?? '';
+          const result = capForDebug(serialized, RESULT_LIMIT);
+          debugCall.result = result.text;
+          debugCall.resultChars = serialized.length;
+          debugCall.resultTruncated = result.truncated;
+          debugCall.status = 'done';
+        } catch (error) {
+          const message = errorMessage(error);
+          entry.status = 'error';
+          entry.detail = message;
+          entry.durationMs = Date.now() - toolStarted;
+          output = { error: message };
+          const serialized = JSON.stringify(output) ?? '';
+          const result = capForDebug(serialized, RESULT_LIMIT);
+          debugCall.result = result.text;
+          debugCall.resultChars = serialized.length;
+          debugCall.resultTruncated = result.truncated;
+          debugCall.status = 'error';
+          debugCall.error = message;
+        }
+        debugCall.durationMs = entry.durationMs;
+        assistant.tools = [...calls];
+        assistant.debug = debug;
+        onUpdate({ ...assistant });
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify(output).slice(0, 28_000),
+        });
+      }
+    }
+
+    if (!content.trim()) content = '我把资料翻了一遍，但还没有形成一句可靠的判断。你可以把问题缩小一点。';
+    assistant.content = content;
+    assistant.source = 'llm';
+    assistant.pending = false;
+    assistant.tools = [...calls];
+    assistant.debug = debug;
+    debug.finishedAt = Date.now();
+    debug.usage = lastUsage;
+    onUpdate({ ...assistant });
+    return assistant;
+  }
+
+  async run(options: AgentRunOptions): Promise<AgentMessage> {
+    const { question, detail, settings, apiKey, assistant, onUpdate, onPhase } = options;
+    const context = this.bookContext(detail, settings);
+    const userMessage = `【书籍资料】\n${context}\n\n【读者的问题】\n${question}`;
+    const debug = this.createDebug(settings, userMessage);
+    assistant.debug = debug;
+    onUpdate({ ...assistant });
+
+    if (apiKey) {
+      try {
+        onPhase('thinking');
+        const result = await this.runLlm({ ...options, debug, userMessage });
+        onPhase('done');
+        return result;
+      } catch (error) {
+        const message = errorMessage(error);
+        debug.fallback = 'llm-error';
+        debug.error = capForDebug(message, ERROR_LIMIT).text;
+        debug.finishedAt = Date.now();
+        const failed: AgentMessage = {
+          ...assistant,
+          content: `模型调用失败：${message}\n\n请检查「我的 → 模型」里的 Base URL、模型名和 API Key。`,
+          source: 'local',
+          pending: false,
+          error: true,
+          debug,
+        };
+        onUpdate(failed);
+        onPhase('error');
+        return failed;
+      }
+    }
+
+    debug.fallback = 'no-key';
+    debug.finishedAt = Date.now();
+    const missing: AgentMessage = {
+      ...assistant,
+      content: '没有配置模型 API。\n请在「我的 → 模型」填写 API Key 后重试。',
+      source: 'local',
+      pending: false,
+      error: true,
+      debug,
+    };
+    onUpdate(missing);
+    onPhase('error');
+    return missing;
+  }
+}

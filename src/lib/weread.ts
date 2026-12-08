@@ -1,0 +1,788 @@
+import type {
+  Book,
+  BookDetail,
+  BookProgress,
+  Chapter,
+  ChapterContent,
+  Highlight,
+  Notebook,
+  PopularHighlight,
+  PublicReview,
+  ReadingStats,
+  ShelfSnapshot,
+  Thought,
+} from '@/types';
+import { sha256 } from 'js-sha256';
+import type { WebViewHostHandle } from './bridge';
+import { encodeReaderId, parseChapterBlocks, decodeChapterParts, readerChecksum, WereadError } from './chapter';
+import { GATEWAY, ORIGIN, SKILL_VERSION, TIMEOUT_MS, UA } from './constants';
+
+type Json = Record<string, any>;
+
+const DEFAULT_READER_TOKEN = '3c5c8717f3daf09iop3423zafeqoi';
+
+function webAppId(userAgent: string): string {
+  const parts = userAgent.split(' ').slice(0, 12);
+  const prefix = parts.map((part) => String(part.length % 10)).join('');
+  let hash = 0;
+  for (const char of userAgent) hash = (0x83 * hash + char.charCodeAt(0)) & 0x7fffffff;
+  return `wb${prefix}h${hash}`;
+}
+
+const WEB_APP_ID = webAppId(UA);
+
+export interface ReadingTimePosition {
+  chapterUid?: number;
+  chapterIdx?: number;
+  chapterOffset?: number;
+  progress?: number;
+  summary?: string;
+}
+
+export interface ReadingTimeResult {
+  accepted: boolean;
+  seconds: number;
+  readingTime?: number;
+}
+
+function rec(value: unknown): Json {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Json)
+    : {};
+}
+
+function arr(value: unknown): any[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function str(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function num(value: unknown): number | undefined {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function boolOne(value: unknown): boolean {
+  return value === 1 || value === true || value === '1';
+}
+
+export function mapBook(raw: unknown): Book {
+  const r = rec(raw);
+  return {
+    bookId: str(r.bookId) ?? str(r.bookid) ?? '',
+    title: str(r.title) ?? '未命名',
+    author: str(r.author) ?? '未知作者',
+    translator: str(r.translator),
+    cover: str(r.cover)?.replace(/\\u002F/g, '/'),
+    category: str(r.category) ?? str(arr(r.categories)[0]?.title),
+    intro: str(r.intro),
+    publisher: str(r.publisher),
+    publishTime: str(r.publishTime),
+    isbn: str(r.isbn),
+    wordCount: num(r.wordCount),
+    rating: (() => {
+      let raw = num(r.newRating) ?? num(r.rating);
+      if (raw === undefined) return undefined;
+      while (raw > 100) raw /= 10;
+      return raw;
+    })(),
+    ratingCount: num(r.newRatingCount) ?? num(r.ratingCount),
+    ratingLabel: str(r.newRatingDetail?.title),
+    price: num(r.price),
+    payType: num(r.payType),
+    format: str(r.format),
+    soldout: boolOne(r.soldout),
+    finishReading: boolOne(r.finishReading) || boolOne(r.finished) || r.markedStatus === 1,
+    isTop: boolOne(r.isTop) || boolOne(r.isTopBook),
+    secret: boolOne(r.secret),
+    readUpdateTime: num(r.readUpdateTime) ?? num(r.updateTime),
+    updateTime: num(r.updateTime),
+    progress: num(r.progress) ?? num(r.readingProgress),
+    readingTime: num(r.readingTime) ?? num(r.recordReadingTime),
+    noteCount: num(r.noteCount),
+    bookmarkCount: num(r.bookmarkCount),
+    reviewCount: num(r.reviewCount),
+    readerLink: str(r.readerLink),
+    deepLink: str(r.deepLink),
+  };
+}
+
+function mapChapter(raw: unknown, index: number): Chapter {
+  const r = rec(raw);
+  return {
+    chapterUid: num(r.chapterUid) ?? index + 1,
+    chapterIdx: num(r.chapterIdx) ?? index + 1,
+    title: str(r.title) ?? `第 ${index + 1} 章`,
+    level: num(r.level) ?? 1,
+    wordCount: num(r.wordCount),
+    price: num(r.price),
+    paid: boolOne(r.paid),
+    updateTime: num(r.updateTime),
+    anchors: arr(r.anchors).map((item) => str(item?.title) ?? str(item)).filter(Boolean) as string[],
+  };
+}
+
+function chapterTitleMap(chapters: Chapter[]): Map<number, string> {
+  const map = new Map<number, string>();
+  for (const chapter of chapters) map.set(chapter.chapterUid, chapter.title);
+  return map;
+}
+
+function mapHighlight(raw: unknown, bookId: string, titles: Map<number, string>): Highlight | null {
+  const r = rec(raw);
+  const markText = str(r.markText) ?? str(r.text);
+  if (!markText) return null;
+  const chapterUid = num(r.chapterUid);
+  return {
+    bookmarkId: str(r.bookmarkId) ?? `${bookId}-${chapterUid ?? 0}-${str(r.range) ?? markText.slice(0, 8)}`,
+    bookId: str(r.bookId) ?? bookId,
+    chapterUid,
+    chapterTitle: chapterUid ? titles.get(chapterUid) : str(r.chapterName),
+    markText,
+    createTime: num(r.createTime),
+    range: str(r.range),
+    colorStyle: num(r.colorStyle),
+  };
+}
+
+function mapThought(raw: unknown, titles: Map<number, string>): Thought | null {
+  const entry = rec(raw);
+  const r = rec(entry.review ?? entry);
+  const content = str(r.content);
+  if (!content) return null;
+  const chapterUid = num(r.chapterUid);
+  return {
+    reviewId: str(r.reviewId) ?? `${chapterUid ?? 0}-${num(r.createTime) ?? 0}`,
+    content,
+    abstract: str(r.abstract),
+    chapterUid,
+    chapterIdx: num(r.chapterIdx),
+    chapterName: str(r.chapterName) ?? (chapterUid ? titles.get(chapterUid) : undefined),
+    createTime: num(r.createTime),
+    star: num(r.star),
+    range: str(r.range),
+    isFinish: boolOne(r.isFinish),
+  };
+}
+
+function mapPublicReview(raw: unknown, titles: Map<number, string>): PublicReview | null {
+  const entry = rec(raw);
+  const r = rec(entry.review?.review ?? entry.review ?? entry);
+  const content = str(r.content);
+  if (!content) return null;
+  const chapterUid = num(r.chapterUid);
+  return {
+    reviewId: str(r.reviewId) ?? `${num(r.createTime) ?? 0}-${content.slice(0, 6)}`,
+    content,
+    authorName: str(r.author?.name) ?? str(r.author?.nick) ?? '读者',
+    authorAvatar: str(r.author?.avatar),
+    star: num(r.star),
+    createTime: num(r.createTime),
+    chapterName: str(r.chapterName) ?? (chapterUid ? titles.get(chapterUid) : undefined),
+    isFinish: boolOne(r.isFinish),
+  };
+}
+
+function mapPopular(raw: unknown, titles: Map<number, string>): PopularHighlight | null {
+  const r = rec(raw);
+  const markText = str(r.markText) ?? str(r.text);
+  if (!markText) return null;
+  const chapterUid = num(r.chapterUid);
+  return {
+    bookmarkId: str(r.bookmarkId),
+    markText,
+    chapterUid,
+    chapterTitle: chapterUid ? titles.get(chapterUid) : str(r.chapterName),
+    totalCount: num(r.totalCount) ?? num(r.count),
+    range: str(r.range),
+  };
+}
+
+function mapProgress(raw: unknown, titles: Map<number, string>): BookProgress | undefined {
+  const root = rec(raw);
+  const r = rec(root.book ?? root);
+  const progress = num(r.progress);
+  if (progress === undefined && r.chapterUid === undefined) return undefined;
+  const chapterUid = num(r.chapterUid);
+  return {
+    progress: Math.max(0, Math.min(100, progress ?? 0)),
+    chapterUid,
+    chapterIdx: num(r.chapterIdx),
+    chapterTitle: chapterUid ? titles.get(chapterUid) : undefined,
+    chapterOffset: num(r.chapterOffset),
+    summary: str(r.summary),
+    readingTime: num(r.readingTime) ?? num(r.recordReadingTime),
+    updateTime: num(r.updateTime),
+    finishTime: num(r.finishTime),
+    isStarted: boolOne(r.isStartReading),
+  };
+}
+
+export class WereadClient {
+  private readerSessions = new Map<
+    string,
+    { ps: string; pclts?: string; token?: string; at: number }
+  >();
+  private readerSessionPromises = new Map<
+    string,
+    Promise<{ ps: string; pclts?: string; token?: string; at: number }>
+  >();
+  private chapterCache = new Map<string, { content: ChapterContent; at: number }>();
+  private readingEntered = new Set<string>();
+
+  constructor(
+    private readonly getBridge: () => WebViewHostHandle | null,
+    private readonly getKey: () => string | undefined
+  ) {}
+
+  private handle(): WebViewHostHandle {
+    const bridge = this.getBridge();
+    if (!bridge) throw new WereadError('微信读书网页还没准备好');
+    return bridge;
+  }
+
+  private async webText(path: string, init: { method?: 'GET' | 'POST'; body?: unknown } = {}) {
+    const bridge = this.handle();
+    const response = await bridge.request(path, init);
+    if (response.status < 200 || response.status >= 400) {
+      throw new WereadError(`微信读书网页返回 HTTP ${response.status}`, {
+        status: response.status,
+      });
+    }
+    return response.text;
+  }
+
+  private async webFetch(path: string, init: { method?: 'GET' | 'POST'; body?: unknown } = {}) {
+    const text = await this.webText(path, init);
+    let payload: any;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new WereadError('微信读书网页返回的不是 JSON');
+    }
+    const code = num(payload?.errCode) ?? num(payload?.errcode);
+    if (code !== undefined && code !== 0) {
+      throw new WereadError(`微信读书网页错误 ${code}${payload?.errMsg ? `：${payload.errMsg}` : ''}`);
+    }
+    return payload;
+  }
+
+  private async webPostRaw(path: string, body: unknown): Promise<string> {
+    const text = await this.webText(path, { method: 'POST', body: body ?? {} });
+    if (text.startsWith('{')) {
+      try {
+        const payload = JSON.parse(text);
+        const code = num(payload?.errCode) ?? num(payload?.errcode);
+        if (code !== undefined && code !== 0) {
+          throw new WereadError(
+            `微信读书章节错误 ${code}${payload?.errMsg ? `：${payload.errMsg}` : ''}`
+          );
+        }
+      } catch (error) {
+        if (error instanceof WereadError) throw error;
+      }
+    }
+    return text;
+  }
+
+  private async webGet(path: string, params?: Record<string, unknown>): Promise<any> {
+    const query: string[] = [];
+    if (params) {
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null) {
+          query.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+        }
+      }
+    }
+    return this.webFetch(`${path}${query.length ? `?${query.join('&')}` : ''}`);
+  }
+
+  private async webPost(path: string, body: unknown): Promise<any> {
+    return this.webFetch(path, { method: 'POST', body: body ?? {} });
+  }
+
+  private readerBookId(bookId: string, readerLink?: string): string {
+    const link = readerLink?.trim();
+    if (link) {
+      const path = link.match(/\/web\/reader\/([^/?#]+)/)?.[1];
+      if (path) return path.split('k')[0];
+      const bId = link.match(/[?&](?:bId|bookId)=([^&]+)/)?.[1];
+      if (bId) return bId.split('k')[0];
+    }
+    return encodeReaderId(bookId);
+  }
+
+  private async readerContext(b: string): Promise<{
+    ps: string;
+    pclts?: string;
+    token?: string;
+    at: number;
+  }> {
+    const cached = this.readerSessions.get(b);
+    if (cached && Date.now() - cached.at < 5 * 60_000) return cached;
+    const pending = this.readerSessionPromises.get(b);
+    if (pending) return pending;
+    const promise = (async () => {
+      const html = await this.webText(`/web/reader/${encodeURIComponent(b)}`);
+      const match = html.match(/"psvts"\s*:\s*"([^"]+)"/) ?? html.match(/"psvts"\s*:\s*(\d+)/);
+      const ps = match?.[1];
+      if (!ps) throw new WereadError('reader timestamp missing');
+      const pclts = html.match(/"pclts"\s*:\s*"?([^",}]+)"?/)?.[1];
+      const token = html.match(/"token"\s*:\s*"([^"]*)"/)?.[1];
+      const context = { ps, pclts, token, at: Date.now() };
+      this.readerSessions.set(b, context);
+      return context;
+    })();
+    this.readerSessionPromises.set(b, promise);
+    try {
+      return await promise;
+    } finally {
+      this.readerSessionPromises.delete(b);
+    }
+  }
+
+  private async readerSession(b: string): Promise<string> {
+    return (await this.readerContext(b)).ps;
+  }
+
+  async getChapter(bookId: string, chapterUid: number, readerLink?: string): Promise<ChapterContent> {
+    const key = `${bookId}:${chapterUid}`;
+    const cached = this.chapterCache.get(key);
+    if (cached && Date.now() - cached.at < 10 * 60_000) return cached.content;
+
+    const b = this.readerBookId(bookId, readerLink);
+    const c = encodeReaderId(chapterUid);
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const ps = await this.readerSession(b);
+        const ct = Math.floor(Date.now() / 1000);
+        const pc = encodeReaderId(ct - 2);
+        // The three chapter parts are independent; fetch them together.
+        const parts = await Promise.all(
+          [0, 1, 3].map(async (index) => {
+            const payload: Record<string, string | number> = {
+              b,
+              c,
+              r: Math.floor(Math.random() * 10_000) ** 2,
+              st: 0,
+              ct,
+              ps,
+              pc,
+              sc: 0,
+            };
+            payload.s = readerChecksum(payload);
+            const part = await this.webPostRaw(`/web/book/chapter/e_${index}`, payload);
+            if (part.startsWith('{')) {
+              throw new WereadError(`chapter unavailable: ${part.slice(0, 200)}`);
+            }
+            return part.startsWith('"') ? (JSON.parse(part) as string) : part;
+          })
+        );
+
+        const html = decodeChapterParts(parts);
+        const content: ChapterContent = {
+          bookId,
+          chapterUid,
+          blocks: parseChapterBlocks(html),
+        };
+        this.chapterCache.set(key, { content, at: Date.now() });
+        return content;
+      } catch (error) {
+        lastError = error;
+        this.readerSessions.delete(b);
+        this.readerSessionPromises.delete(b);
+        if (attempt === 0) {
+          await this.handle().refreshSession().catch(() => undefined);
+        }
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new WereadError('这一章暂时读不到');
+  }
+
+  /** Warm the reader HTML/session while the book detail is still loading. */
+  async warmReader(bookId: string, readerLink?: string): Promise<void> {
+    try {
+      const b = this.readerBookId(bookId, readerLink);
+      await this.readerContext(b);
+    } catch {
+      // The chapter load will retry with a fresh session.
+    }
+  }
+
+  async fetchProgress(bookId: string): Promise<BookProgress | undefined> {
+    const raw = await this.safe(() =>
+      this.api<any>('/book/getprogress', { bookId }, () => this.webGet('/web/book/getProgress', { bookId }))
+    );
+    return raw ? mapProgress(raw, new Map()) : undefined;
+  }
+
+  /**
+   * Reports a reading-time delta through the same signed web-reader heartbeat
+   * used by weread.qq.com. The position fields are required by the endpoint, so
+   * the freshest server position is echoed back unchanged: only `rt` moves.
+   */
+  async reportReadingTime(
+    bookId: string,
+    seconds: number,
+    fallback: ReadingTimePosition = {}
+  ): Promise<ReadingTimeResult> {
+    const rt = Math.max(0, Math.floor(seconds));
+    if (!rt) return { accepted: false, seconds: 0 };
+
+    const progress = await this.fetchProgress(bookId);
+    if (!progress) {
+      throw new WereadError('暂时拿不到微信读书的当前阅读位置');
+    }
+
+    const b = this.readerBookId(bookId);
+    try {
+      const context = await this.readerContext(b);
+      const chapterUid = progress.chapterUid || fallback.chapterUid || 0;
+      const chapterIdx = progress.chapterIdx || fallback.chapterIdx || 0;
+      const chapterOffset = progress.chapterOffset || fallback.chapterOffset || 0;
+      const percent = progress.progress ?? fallback.progress ?? 0;
+      const summary = progress.summary || fallback.summary || '';
+      const now = Math.floor(Date.now() / 1000);
+      const base: Record<string, string | number> = {
+        appId: WEB_APP_ID,
+        b: encodeReaderId(bookId),
+        c: encodeReaderId(chapterUid),
+        ci: Math.max(0, Math.floor(chapterIdx)),
+        co: Math.max(0, Math.floor(chapterOffset)),
+        sm: Array.from(summary).slice(0, 20).join(''),
+        pr: Math.max(0, Math.min(100, Math.floor(percent))),
+        ct: now,
+        ps: context.ps,
+        pc:
+          context.pclts && context.pclts !== '0'
+            ? context.pclts
+            : encodeReaderId(now),
+      };
+
+      const enteredKey = `${bookId}:${context.ps}`;
+      if (!this.readingEntered.has(enteredKey)) {
+        await this.webPost('/web/book/read', {
+          ...base,
+          s: readerChecksum(base),
+        });
+        this.readingEntered.add(enteredKey);
+      }
+
+      const ts = Date.now();
+      const rn = Math.floor(Math.random() * 1000);
+      const token = context.token || DEFAULT_READER_TOKEN;
+      const payload: Record<string, string | number> = {
+        ...base,
+        ct: Math.floor(Date.now() / 1000),
+        rt,
+        ts,
+        rn,
+        sg: sha256(`${ts}${rn}${token}`),
+      };
+      payload.s = readerChecksum(payload);
+      const raw = await this.webPost('/web/book/read', payload);
+      const response = rec(raw);
+      const accepted =
+        response.succ === 1 ||
+        response.succ === true ||
+        response.synckey !== undefined ||
+        Object.keys(response).length === 0;
+      if (!accepted) {
+        throw new WereadError(
+          str(response.errMsg) ?? str(response.errmsg) ?? '阅读时长上报被拒绝'
+        );
+      }
+      console.log('[reading-time] reported', rt, 'seconds');
+      return {
+        accepted: true,
+        seconds: rt,
+        readingTime: num(rec(response.book).readingTime) ?? num(response.readingTime),
+      };
+    } catch (error) {
+      console.log(
+        '[reading-time] failed',
+        error instanceof Error ? error.message : String(error)
+      );
+      this.readerSessions.delete(b);
+      const bridge = this.getBridge();
+      if (bridge) await bridge.refreshSession().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async gateway(apiName: string, params: Record<string, unknown> = {}): Promise<any> {
+    const key = this.getKey();
+    if (!key) throw new WereadError('还没有拿到微信读书 API Key', { apiName });
+    let response: Response;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      response = await fetch(GATEWAY, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': 'YAH-Reader/0.1 (Android)',
+        },
+        body: JSON.stringify({
+          ...params,
+          api_name: apiName,
+          skill_version: SKILL_VERSION,
+        }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      throw new WereadError(`微信读书网关请求失败：${error instanceof Error ? error.message : String(error)}`, {
+        apiName,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    const text = await response.text();
+    if (!response.ok) {
+      throw new WereadError(`微信读书网关返回 HTTP ${response.status}`, {
+        status: response.status,
+        apiName,
+      });
+    }
+    let payload: any;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new WereadError('微信读书网关返回的不是 JSON', { apiName });
+    }
+    const code = num(payload?.errcode) ?? num(payload?.errCode);
+    if (code !== undefined && code !== 0) {
+      throw new WereadError(
+        `微信读书网关错误 ${code}${payload?.errmsg ? `：${payload.errmsg}` : ''}`,
+        { status: response.status, apiName }
+      );
+    }
+    return payload;
+  }
+
+  private async safe<T>(work: () => Promise<T>): Promise<T | null> {
+    try {
+      return await work();
+    } catch {
+      return null;
+    }
+  }
+
+  private async api<T>(
+    apiName: string,
+    params: Record<string, unknown>,
+    fallback?: () => Promise<T>
+  ): Promise<T> {
+    if (this.getKey()) {
+      try {
+        return (await this.gateway(apiName, params)) as T;
+      } catch {
+        if (!fallback) throw new WereadError(`微信读书接口 ${apiName} 调用失败`, { apiName });
+      }
+    }
+    if (fallback) return fallback();
+    throw new WereadError(`微信读书接口 ${apiName} 不可用`, { apiName });
+  }
+
+  async getApiKey(): Promise<string | undefined> {
+    const payload: any = await this.webGet('/api/skills/apikeyGet');
+    return str(payload?.apikey);
+  }
+
+  async fetchProfile(): Promise<{ vid?: string; nickname?: string; avatar?: string }> {
+    const bridge = this.handle();
+    const vid = (await bridge.cookie('wr_vid'))?.replace(/^"|"$/g, '');
+    if (!vid) return {};
+    const user = await this.safe(() => this.webGet('/web/user', { userVid: vid }));
+    const u = rec(user?.user ?? user);
+    return {
+      vid,
+      nickname: str(u.name) ?? str(u.nickname) ?? str(u.nick),
+      avatar: str(u.avatar),
+    };
+  }
+
+  async fetchShelf(): Promise<ShelfSnapshot> {
+    // The web shelf endpoint is the one the official page uses; it answers
+    // immediately with cookies. The agent gateway could take 45s to time out.
+    const raw = await this.webGet('/web/shelf/sync');
+    const books = arr(raw.books).map(mapBook).filter((book) => book.bookId);
+    const albums = arr(raw.albums);
+    const mpCount = raw.mp && Object.keys(rec(raw.mp)).length > 0 ? 1 : 0;
+    // Notebook counts are not needed for the home shelf (cover + title only).
+    // Fetching them here blocked the first shelf paint for a long time.
+    return {
+      books,
+      total: books.length + albums.length + mpCount,
+      syncedAt: Date.now(),
+    };
+  }
+
+  async fetchNotebooks(onPage?: (items: Notebook[]) => void): Promise<Notebook[]> {
+    const all: Notebook[] = [];
+    let lastSort: number | undefined;
+    for (let page = 0; page < 8; page += 1) {
+      const raw = await this.webGet(
+        '/api/user/notebook',
+        lastSort !== undefined ? { synckey: lastSort } : undefined
+      );
+      const entries = arr(raw.books);
+      for (const entry of entries) {
+        const e = rec(entry);
+        const book = mapBook({ ...rec(e.book), bookId: e.bookId ?? e.book?.bookId });
+        all.push({
+          bookId: book.bookId || str(e.bookId) || '',
+          book,
+          reviewCount: num(e.reviewCount) ?? 0,
+          noteCount: num(e.noteCount) ?? 0,
+          bookmarkCount: num(e.bookmarkCount) ?? 0,
+          readingProgress: num(e.readingProgress),
+          markedStatus: num(e.markedStatus),
+          sort: num(e.sort),
+        });
+      }
+      if (all.length) onPage?.([...all]);
+      if (!boolOne(raw.hasMore) || entries.length === 0) break;
+      lastSort = num(rec(entries[entries.length - 1]).sort);
+      if (lastSort === undefined) break;
+    }
+    return all.filter((item) => item.bookId);
+  }
+
+  async fetchBook(bookId: string, cachedBook?: Book, full = false): Promise<BookDetail> {
+    // The reader only needs book + chapters + progress. Bookmarks, thoughts
+    // and reviews are for the book detail page; waiting for them made opening
+    // a book feel stuck for several seconds.
+    const [info, chaptersRaw, progressRaw] = await Promise.all([
+      this.safe(() => this.webGet('/web/book/info', { bookId })),
+      this.safe(() =>
+        this.api<any>(
+          '/book/chapterinfo',
+          { bookId },
+          () => this.webPost('/web/book/chapterInfos', { bookIds: [bookId] })
+        )
+      ),
+      this.safe(() => this.webGet('/web/book/getProgress', { bookId })),
+    ]);
+    const chapterList = arr(
+      chaptersRaw?.chapters ?? chaptersRaw?.data?.[0]?.updated ?? chaptersRaw?.updated ?? []
+    ).map(mapChapter);
+    const titles = chapterTitleMap(chapterList);
+
+    const rawBook = mapBook(info ?? cachedBook ?? { bookId, title: '未命名' });
+    const progress = mapProgress(progressRaw, titles);
+    const book: Book = {
+      ...cachedBook,
+      ...rawBook,
+      bookId,
+      progress: progress?.progress ?? rawBook.progress,
+      readingTime: progress?.readingTime ?? rawBook.readingTime,
+      readUpdateTime: progress?.updateTime ?? rawBook.readUpdateTime,
+      chapterCount: chapterList.length || rawBook.chapterCount,
+    };
+
+    let highlights: Highlight[] = [];
+    let thoughts: Thought[] = [];
+    let popular: PopularHighlight[] = [];
+    let reviews: PublicReview[] = [];
+
+    if (full) {
+      const [bookmarksRaw, thoughtsRaw, popularRaw, reviewsRaw] = await Promise.all([
+        this.safe(() => this.webGet('/web/book/bookmarklist', { bookId })),
+        this.safe(() =>
+          this.webGet('/web/review/list', { bookId, listType: 11, mine: 1, synckey: 0 })
+        ),
+        this.safe(() => this.webGet('/web/book/bestbookmarks', { bookId })),
+        this.safe(() =>
+          this.webGet('/web/review/list', {
+            bookId,
+            listType: 0,
+            maxIdx: 0,
+            count: 12,
+            synckey: 0,
+          })
+        ),
+      ]);
+      highlights = arr(bookmarksRaw?.updated)
+        .map((item) => mapHighlight(item, bookId, titles))
+        .filter(Boolean) as Highlight[];
+      thoughts = arr(thoughtsRaw?.reviews)
+        .map((item) => mapThought(item, titles))
+        .filter(Boolean) as Thought[];
+      popular = arr(popularRaw?.items ?? popularRaw?.updated)
+        .map((item) => mapPopular(item, titles))
+        .filter(Boolean) as PopularHighlight[];
+      reviews = arr(reviewsRaw?.reviews)
+        .map((item) => mapPublicReview(item, titles))
+        .filter(Boolean) as PublicReview[];
+    }
+
+    return {
+      book,
+      chapters: chapterList,
+      highlights,
+      thoughts,
+      popular,
+      reviews,
+      progress,
+      syncedAt: Date.now(),
+    };
+  }
+
+  async fetchReadingStats(mode = 'monthly'): Promise<ReadingStats | null> {
+    const raw = await this.safe(() => this.gateway('/readdata/detail', { mode, baseTime: 0 }));
+    if (!raw) return null;
+    const readTimesRaw = rec(raw.readTimes);
+    const readTimes = Object.entries(readTimesRaw)
+      .map(([at, seconds]) => ({ at: Number(at), seconds: num(seconds) ?? 0 }))
+      .filter((item) => Number.isFinite(item.at))
+      .sort((a, b) => a.at - b.at);
+    return {
+      mode: str(raw.mode) ?? mode,
+      totalReadTime: num(raw.totalReadTime) ?? 0,
+      readDays: num(raw.readDays) ?? 0,
+      dayAverageReadTime: num(raw.dayAverageReadTime) ?? 0,
+      compare: num(raw.compare),
+      updatedAt: Date.now(),
+      readTimes,
+      readLongest: arr(raw.readLongest).map((item) => {
+        const r = rec(item);
+        const book = rec(r.book);
+        const album = rec(r.albumInfo);
+        return {
+          bookId: str(book.bookId) ?? str(album.albumId),
+          title: str(book.title) ?? str(album.name),
+          author: str(book.author) ?? str(album.authorName),
+          cover: str(book.cover) ?? str(album.cover),
+          readTime: num(r.readTime) ?? 0,
+          tags: arr(r.tags).map((tag) => String(tag)),
+        };
+      }),
+      readStat: arr(raw.readStat).map((item) => ({
+        stat: str(rec(item).stat) ?? '',
+        counts: str(rec(item).counts) ?? '',
+      })),
+      preferCategory: arr(raw.preferCategory).map((item) => ({
+        title: str(rec(item).categoryTitle) ?? '未分类',
+        readingTime: num(rec(item).readingTime) ?? 0,
+        readingCount: num(rec(item).readingCount) ?? 0,
+      })),
+      preferAuthor: arr(raw.preferAuthor).map((item) => ({
+        name: str(rec(item).name) ?? '未知作者',
+        readTime: str(rec(item).readTime) ?? '',
+        count: num(rec(item).count) ?? 0,
+      })),
+      preferTimeWord: str(raw.preferTimeWord),
+      preferCategoryWord: str(raw.preferCategoryWord),
+      rankText: str(raw.rank?.text),
+    };
+  }
+}
