@@ -45,6 +45,7 @@ export function AiSummarySheet({
   const { height } = useWindowDimensions();
   const [chapterCount, setChapterCount] = useState(1);
   const [maxBlocks, setMaxBlocks] = useState(200);
+  const [regenerate, setRegenerate] = useState(false);
 
   const startIndex = useMemo(() => {
     const index = chapters.findIndex((chapter) => chapter.chapterUid === currentChapterUid);
@@ -71,7 +72,7 @@ export function AiSummarySheet({
       endChapterUid: last.chapterUid,
       updatedAt: Date.now(),
     });
-    void startAiSummary(bookId, first.chapterUid, count, maxBlocks);
+    void startAiSummary(bookId, first.chapterUid, count, maxBlocks, regenerate);
     onStarted?.({ start: first.chapterUid, end: last.chapterUid });
     onClose();
   };
@@ -143,6 +144,23 @@ export function AiSummarySheet({
         <Text style={styles.estimate}>
           约 {estimate || '—'} 段 · {count} 章 · 开始后可在阅读器里取消
         </Text>
+
+        <Pressable
+          onPress={() => setRegenerate((value) => !value)}
+          style={({ pressed }) => [
+            styles.regenerateRow,
+            pressed ? styles.pressed : null,
+          ]}>
+          <View style={styles.regenerateCopy}>
+            <Text style={styles.regenerateLabel}>重新生成已有总结</Text>
+            <Text style={styles.regenerateHint}>
+              关闭时跳过已总结的段落；开启会覆盖这些段落
+            </Text>
+          </View>
+          <View style={[styles.toggle, regenerate ? styles.toggleOn : null]}>
+            <View style={[styles.toggleThumb, regenerate ? styles.toggleThumbOn : null]} />
+          </View>
+        </Pressable>
 
         {running ? (
           <View style={styles.progressCard}>
@@ -296,6 +314,51 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 10,
     marginBottom: 4,
+  },
+  regenerateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 2,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+  },
+  regenerateCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  regenerateLabel: {
+    color: colors.textSoft,
+    fontFamily: fonts.regular,
+    fontSize: 12,
+  },
+  regenerateHint: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9,
+    lineHeight: 14,
+  },
+  toggle: {
+    width: 38,
+    height: 22,
+    borderRadius: 11,
+    padding: 2,
+    backgroundColor: colors.line,
+    justifyContent: 'center',
+  },
+  toggleOn: {
+    backgroundColor: colors.accent,
+  },
+  toggleThumb: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: colors.background,
+  },
+  toggleThumbOn: {
+    alignSelf: 'flex-end',
   },
   progressCard: {
     gap: 8,

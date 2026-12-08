@@ -223,7 +223,8 @@ interface AppContextValue {
     bookId: string,
     startChapterUid: number,
     chapterCount: number,
-    maxBlocks: number
+    maxBlocks: number,
+    regenerate?: boolean
   ): Promise<void>;
   cancelAiSummary(): void;
   login(): void;
@@ -1487,7 +1488,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       bookId: string,
       startChapterUid: number,
       chapterCount: number,
-      maxBlocks: number
+      maxBlocks: number,
+      regenerate = false
     ) => {
       if (aiRunningRef.current) return;
       const apiKey = llmKeyRef.current;
@@ -1605,14 +1607,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const missing: ChapterBlock[] = [];
         for (const block of targets) {
           if (!block.blockId || !block.blockHash) continue;
-          const existing = await dbGet<BlockSummary>(
-            `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
-          );
-          if (existing?.blockHash === block.blockHash && existing.gist) {
-            doneBlocks += 1;
-          } else {
-            missing.push(block);
+          if (!regenerate) {
+            const existing = await dbGet<BlockSummary>(
+              `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
+            );
+            if (existing?.blockHash === block.blockHash && existing.gist) {
+              doneBlocks += 1;
+              continue;
+            }
           }
+          missing.push(block);
         }
         setAiSummary((previous) => ({
           ...previous,
