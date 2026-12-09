@@ -22,9 +22,7 @@ import {
   ActivityIndicator,
   AppState,
   FlatList,
-  PanResponder,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -126,7 +124,6 @@ export default function ReaderScreen() {
   const [officialOpen, setOfficialOpen] = useState(false);
   const [tocQuery, setTocQuery] = useState('');
   const [waitingLogin, setWaitingLogin] = useState(false);
-  const [pullRefreshing, setPullRefreshing] = useState(false);
   const [dockHidden, setDockHidden] = useState(false);
   const [aiMode, setAiMode] = useState(false);
   const [aiSheetOpen, setAiSheetOpen] = useState(false);
@@ -157,12 +154,8 @@ export default function ReaderScreen() {
   const pendingScroll = useRef<'start' | 'end'>('start');
   const requestedPosition = useRef<'start' | 'end'>('start');
   const switching = useRef(false);
-  const touchStart = useRef({ x: 0, y: 0, at: 0 });
   const metrics = useRef({ y: 0, viewport: 0, content: 0 });
   const wrapperY = useRef(0);
-  const footerY = useRef(0);
-  const dragStart = useRef({ y: 0, atTop: false, atEnd: false });
-  const suppressScrollTrigger = useRef(false);
   const blockRects = useRef(new Map<number, { y: number; height: number }>());
   const lineMetrics = useRef(
     new Map<number, { y: number; height: number; text: string }[]>()
@@ -171,7 +164,6 @@ export default function ReaderScreen() {
   const restoreTarget = useRef<RestoreTarget | null>(null);
   const restorePending = useRef<RestoreTarget | null>(null);
   const positionSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const restoreReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const palette = readerPalettes[settings.reader.theme];
   const readingTop = Math.max(insets.top + 10, settings.reader.marginTop);
   const textWidth = Math.max(
@@ -441,13 +433,8 @@ export default function ReaderScreen() {
       return;
     }
     restorePending.current = null;
-    if (restoreReleaseTimer.current) clearTimeout(restoreReleaseTimer.current);
-    suppressScrollTrigger.current = true;
     const y = Math.max(0, wrapperY.current + rect.y + lineY - readingTop);
     scrollRef.current?.scrollTo({ y, animated: false });
-    restoreReleaseTimer.current = setTimeout(() => {
-      suppressScrollTrigger.current = false;
-    }, 500);
   };
 
   const selectChapter = (target: number, position: 'start' | 'end' = 'start') => {
@@ -481,86 +468,10 @@ export default function ReaderScreen() {
     }
   };
 
-  const endVisible = () => {
-    const m = metrics.current;
-    if (!m.content || !m.viewport) return false;
-    const footerTop = wrapperY.current + footerY.current;
-    const threshold = footerTop > 0 ? footerTop - 16 : m.content - 240;
-    return m.y + m.viewport >= threshold;
-  };
-
   const goNext = () => {
-    if (suppressScrollTrigger.current) return;
-    if (!endVisible()) return;
     const next = chapters[index + 1];
     if (next) selectChapter(next.chapterUid, 'start');
   };
-
-  const onScrollBeginDrag = () => {
-    const m = metrics.current;
-    dragStart.current = { y: m.y, atTop: m.y <= 1, atEnd: endVisible() };
-  };
-
-  const onScrollEndDrag = (event: any) => {
-    persistPositionNow();
-    const m = metrics.current;
-    const start = dragStart.current;
-    const velocityY = event?.nativeEvent?.velocity?.y ?? 0;
-    if (start.atTop && m.y <= 1) {
-      if (start.atEnd && velocityY < -80) {
-        goNext();
-        return;
-      }
-      goPrevious();
-      return;
-    }
-    if (start.atEnd && m.y >= start.y - 16) goNext();
-  };
-
-  const onPullRefresh = () => {
-    const previous = chapters[index - 1];
-    if (!previous || loading || switching.current) return;
-    setPullRefreshing(true);
-    selectChapter(previous.chapterUid, 'end');
-  };
-
-  useEffect(() => {
-    if (!pullRefreshing) return;
-    const timer = setTimeout(() => setPullRefreshing(false), 6000);
-    return () => clearTimeout(timer);
-  }, [pullRefreshing]);
-
-  useEffect(() => {
-    setPullRefreshing(false);
-  }, [content]);
-
-  const topPanResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderRelease: (_event, gesture) => {
-          if (gesture.dy < -8) return;
-          const previous = chapters[index - 1];
-          if (previous) selectChapter(previous.chapterUid, 'end');
-        },
-      }),
-    [chapters, index, loading, uid]
-  );
-
-  const footerPanResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderRelease: (_event, gesture) => {
-          if (gesture.dy > 8) return;
-          const next = chapters[index + 1];
-          if (next) selectChapter(next.chapterUid, 'start');
-        },
-      }),
-    [chapters, index, loading, uid]
-  );
 
   const [appState, setAppState] = useState(AppState.currentState);
   useEffect(() => {
@@ -732,11 +643,6 @@ export default function ReaderScreen() {
     if (!content) return;
     const position = pendingScroll.current;
     pendingScroll.current = 'start';
-    if (restoreReleaseTimer.current) {
-      clearTimeout(restoreReleaseTimer.current);
-      restoreReleaseTimer.current = null;
-    }
-    suppressScrollTrigger.current = true;
 
     const target = restoreTarget.current;
     restoreTarget.current = null;
@@ -745,7 +651,6 @@ export default function ReaderScreen() {
 
     let initialTimer: ReturnType<typeof setTimeout> | null = null;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-    let releaseTimer: ReturnType<typeof setTimeout> | null = null;
 
     const fallback = () => {
       if (position === 'end') {
@@ -761,21 +666,14 @@ export default function ReaderScreen() {
         if (!restorePending.current) return;
         restorePending.current = null;
         fallback();
-        releaseTimer = setTimeout(() => {
-          suppressScrollTrigger.current = false;
-        }, 450);
       }, 1600);
     } else {
       initialTimer = setTimeout(fallback, 60);
-      releaseTimer = setTimeout(() => {
-        suppressScrollTrigger.current = false;
-      }, 450);
     }
 
     return () => {
       if (initialTimer) clearTimeout(initialTimer);
       if (fallbackTimer) clearTimeout(fallbackTimer);
-      if (releaseTimer) clearTimeout(releaseTimer);
     };
   }, [content]);
 
@@ -828,27 +726,6 @@ export default function ReaderScreen() {
       content: contentSize.height,
     };
     capturePosition();
-  };
-
-  const onTouchStart = (event: any) => {
-    touchStart.current = {
-      x: event.nativeEvent.pageX,
-      y: event.nativeEvent.pageY,
-      at: Date.now(),
-    };
-  };
-
-  const onTouchEnd = (event: any) => {
-    const start = touchStart.current;
-    if (!start.at || Date.now() - start.at > 1500) return;
-    const dy = event.nativeEvent.pageY - start.y;
-    const dx = event.nativeEvent.pageX - start.x;
-    if (Math.abs(dy) < 48 || Math.abs(dx) > Math.abs(dy) * 1.4) return;
-    if (dy < 0) {
-      goNext();
-      return;
-    }
-    if (metrics.current.y <= 24) goPrevious();
   };
 
   useEffect(() => {
@@ -958,21 +835,7 @@ export default function ReaderScreen() {
         showsVerticalScrollIndicator={false}
         onScroll={onScroll}
         scrollEventThrottle={16}
-        onScrollBeginDrag={onScrollBeginDrag}
-        onScrollEndDrag={onScrollEndDrag}
         onMomentumScrollEnd={persistPositionNow}
-        onTouchStart={onTouchStart}
-        onTouchEnd={onTouchEnd}
-        refreshControl={
-          <RefreshControl
-            refreshing={pullRefreshing}
-            onRefresh={onPullRefresh}
-            tintColor={colors.accent}
-            colors={[colors.accent]}
-            progressBackgroundColor={palette.paper}
-            progressViewOffset={insets.top + 6}
-          />
-        }
         onContentSizeChange={(_width, height) => {
           metrics.current.content = height;
         }}
@@ -980,14 +843,12 @@ export default function ReaderScreen() {
           metrics.current.viewport = event.nativeEvent.layout.height;
         }}>
         {index > 0 ? (
-          <View
-            style={styles.chapterTop}
-            {...topPanResponder.panHandlers}>
+          <Pressable style={styles.chapterTop} onPress={goPrevious} hitSlop={12}>
             <Text
               style={[styles.chapterTip, { color: palette.faint }]}>
-              下拉或点这里回到上一章
+              点这里回到上一章
             </Text>
-          </View>
+          </Pressable>
         ) : null}
         {chapter ? (
           <Pressable onPress={toggleDock}>
@@ -1233,20 +1094,18 @@ export default function ReaderScreen() {
             {!blocks.length ? (
               <Text style={[styles.empty, { color: palette.faint }]}>—</Text>
             ) : null}
-            <View
+            <Pressable
               style={styles.chapterEnd}
-              onLayout={(event) => {
-                footerY.current = event.nativeEvent.layout.y;
-              }}
-              {...(index >= 0 && index < chapters.length - 1
-                ? footerPanResponder.panHandlers
-                : {})}>
+              hitSlop={12}
+              onPress={
+                index >= 0 && index < chapters.length - 1 ? goNext : undefined
+              }>
               <Text style={[styles.chapterTip, { color: palette.faint }]}>
                 {index >= 0 && index < chapters.length - 1
-                  ? '点这里或上滑进入下一章'
+                  ? '点这里进入下一章'
                   : '已是最后一章'}
               </Text>
-            </View>
+            </Pressable>
           </Pressable>
         )}
       </ScrollView>
