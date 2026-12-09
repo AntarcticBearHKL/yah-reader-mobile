@@ -1652,10 +1652,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const remaining = Number.isFinite(budget)
           ? Math.max(0, budget - totalBlocks)
           : Number.POSITIVE_INFINITY;
-        const targets = blocks
-          .filter(isSummaryTarget)
-          .slice(0, Number.isFinite(remaining) ? remaining : undefined);
+        const allTargets = blocks.filter(isSummaryTarget);
+        const targets = allTargets.slice(
+          0,
+          Number.isFinite(remaining) ? remaining : undefined
+        );
         if (!targets.length) {
+          if (!allTargets.length) {
+            await dbSet(`csx:${bookId}:${chapter.chapterUid}`, {
+              skipped: true,
+              updatedAt: Date.now(),
+            });
+          }
           finishChapter();
           return;
         }
@@ -1766,6 +1774,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   updatedAt: Date.now(),
                 };
                 await dbSet(`cs:${bookId}:${chapter.chapterUid}`, chapterSummary);
+                await dbDelete(`csx:${bookId}:${chapter.chapterUid}`);
               } catch {
                 failedBlocks += 1;
               }
@@ -1860,6 +1869,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       done = detail.chapters.filter((chapter) =>
         finalDownloaded.has(chapter.chapterUid)
       ).length;
+      await dbDelete(`sumscan:${bookId}`);
       setPreloadState((previous) =>
         previous && previous.bookId === bookId
           ? { ...previous, done, running: false }

@@ -28,7 +28,7 @@ import { Cover } from '@/components/Cover';
 import { OfficialReader } from '@/components/OfficialReader';
 import { Chip, EmptyMark, IconButton, SectionLabel, SheetModal } from '@/components/ui';
 import { webReaderUrl } from '@/lib/chapter';
-import { dbKeys } from '@/lib/db';
+import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
 import { formatCount, formatRating, truncate } from '@/lib/format';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import {
@@ -135,20 +135,13 @@ export default function BookScreen() {
   useEffect(() => {
     if (!book) return;
     let alive = true;
-    const prefix = `chapter:${book.bookId}:`;
     void Promise.all([
-      dbKeys(prefix),
-      dbKeys(`cs:${book.bookId}:`),
-    ]).then(([chapterKeys, summaryKeys]) => {
+      downloadedChapterUids(book.bookId),
+      summarizedChapterUids(book.bookId),
+    ]).then(([downloaded, summarized]) => {
       if (!alive) return;
-      const parse = (keys: string[]) =>
-        new Set(
-          keys
-            .map((key) => Number(key.slice(key.lastIndexOf(':') + 1)))
-            .filter((uid) => Number.isFinite(uid))
-        );
-      setDownloadedUids(parse(chapterKeys));
-      setSummarizedUids(parse(summaryKeys));
+      setDownloadedUids(downloaded);
+      setSummarizedUids(summarized);
     });
     return () => {
       alive = false;
@@ -231,6 +224,9 @@ export default function BookScreen() {
     ? Math.min(100, Math.round((downloadDone / downloadTotal) * 100))
     : 0;
   const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
+  const summaryCoverage = chapters.length
+    ? Math.round((summarizedUids.size / chapters.length) * 100)
+    : 0;
   const toggleDownload = () => {
     if (downloadComplete) return;
     if (preloading) {
@@ -377,6 +373,10 @@ export default function BookScreen() {
               hint={`${bookUsage.chat.calls} 次 · ${formatCount(usageTokens(bookUsage.chat))} tokens`}
             />
           </View>
+          <Text style={styles.coverageText}>
+            摘要覆盖 {summarizedUids.size}/{chapters.length} 章 · {summaryCoverage}%
+            （短章节计入已摘要）
+          </Text>
           <Text style={styles.costHint}>按 DeepSeek 官方 deepseek-flash 峰谷价估算 · 从本版起统计</Text>
         </View>
 
@@ -756,6 +756,12 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 9,
     lineHeight: 14,
+  },
+  coverageText: {
+    color: colors.textSoft,
+    fontFamily: fonts.regular,
+    fontSize: 10.5,
+    lineHeight: 15,
   },
   intro: {
     color: colors.textSoft,

@@ -83,7 +83,9 @@ export async function dbKeys(prefix: string): Promise<string[]> {
 export async function dbClearChapters(): Promise<void> {
   try {
     const db = await getDatabase();
-    await db.runAsync("DELETE FROM cache WHERE key LIKE 'chapter:%'");
+    await db.execAsync(
+      "DELETE FROM cache WHERE key LIKE 'chapter:%' OR key LIKE 'sumscan:%'"
+    );
   } catch {
     // Ignore.
   }

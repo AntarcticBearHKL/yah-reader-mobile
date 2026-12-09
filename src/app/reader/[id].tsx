@@ -41,7 +41,8 @@ import { JustifiedParagraph } from '@/components/JustifiedParagraph';
 import { Cover } from '@/components/Cover';
 import { IconButton, SheetModal } from '@/components/ui';
 import { webReaderUrl } from '@/lib/chapter';
-import { dbDelete, dbGet, dbKeys, dbSet } from '@/lib/db';
+import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
+import { dbDelete, dbGet, dbSet } from '@/lib/db';
 import { readImportedChapter } from '@/lib/import';
 import { isSummaryTarget, segmentChapter } from '@/lib/segment';
 import {
@@ -278,28 +279,17 @@ export default function ReaderScreen() {
     if (!tocOpen || !book) return;
     let alive = true;
     const bookId = book.bookId;
-    const prefix = `chapter:${bookId}:`;
-    const summaryPrefix = `cs:${bookId}:`;
     void Promise.all([
       dbGet<number[]>(`read:${bookId}`),
-      dbKeys(prefix),
-      dbKeys(summaryPrefix),
-    ]).then(([read, keys, summaryKeys]) => {
+      downloadedChapterUids(bookId),
+      summarizedChapterUids(bookId),
+    ]).then(([read, storedDownloaded, storedSummarized]) => {
       if (!alive) return;
       setReadUids(new Set(read ?? []));
-      const downloaded = new Set<number>();
-      for (const key of keys) {
-        const value = Number(key.slice(prefix.length));
-        if (Number.isFinite(value)) downloaded.add(value);
-      }
+      const downloaded = new Set(storedDownloaded);
       for (const value of cache.current.keys()) downloaded.add(value);
       setDownloadedUids(downloaded);
-      const summarized = new Set<number>();
-      for (const key of summaryKeys) {
-        const value = Number(key.slice(summaryPrefix.length));
-        if (Number.isFinite(value)) summarized.add(value);
-      }
-      setSummarizedUids(summarized);
+      setSummarizedUids(storedSummarized);
     });
     return () => {
       alive = false;
