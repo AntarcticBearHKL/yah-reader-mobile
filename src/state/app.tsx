@@ -291,6 +291,36 @@ function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const SUMMARY_CONCURRENCY = 4;
+const SUMMARY_CANCELLED = Symbol('summary-cancelled');
+
+function createLimiter(max: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const acquire = () =>
+    new Promise<void>((resolve) => {
+      if (active < max) {
+        active += 1;
+        resolve();
+      } else {
+        queue.push(resolve);
+      }
+    });
+  const release = () => {
+    const next = queue.shift();
+    if (next) next();
+    else active -= 1;
+  };
+  return async function limit<T>(work: () => Promise<T>): Promise<T> {
+    await acquire();
+    try {
+      return await work();
+    } finally {
+      release();
+    }
+  };
+}
+
 async function retry<T>(work: () => Promise<T>, count: number, wait: number): Promise<T | undefined> {
   let lastError: unknown;
   for (let index = 0; index < count; index += 1) {
@@ -1610,6 +1640,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }));
       };
 
+      const limit = createLimiter(SUMMARY_CONCURRENCY);
+
       const processChapter = async (chapter: Chapter) => {
         if (aiCancelRef.current) return;
         let blocks: ChapterBlock[] = [];
@@ -1688,14 +1720,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const runBatch = async (batch: ChapterBlock[]): Promise<void> => {
           if (!batch.length || aiCancelRef.current) return;
           try {
-            const result = await summarizeBlocksWithLlm(
-              batch.map((block) => ({
-                blockId: block.blockId as string,
-                text: block.text ?? '',
-              })),
-              settingsRef.current.llm,
-              apiKey
-            );
+            const result = await limit(async () => {
+              if (aiCancelRef.current) throw SUMMARY_CANCELLED;
+              return summarizeBlocksWithLlm(
+                batch.map((block) => ({
+                  blockId: block.blockId as string,
+                  text: block.text ?? '',
+                })),
+                settingsRef.current.llm,
+                apiKey
+              );
+            });
             await recordUsage('summary', bookId, result.usage);
             const drafts = result.drafts;
             const byId = new Map(drafts.map((draft) => [draft.blockId, draft]));
@@ -1724,7 +1759,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if (missingDrafts.length) {
               await runBatch(missingDrafts);
             }
-          } catch {
+          } catch (error) {
+            if (error === SUMMARY_CANCELLED) return;
             if (batch.length <= 1) {
               failedBlocks += 1;
               return;
@@ -1735,12 +1771,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
         };
 
+        const batches: Promise<void>[] = [];
         for (let offset = 0; offset < missing.length; offset += 4) {
-          if (aiCancelRef.current) break;
-          await runBatch(missing.slice(offset, offset + 4));
-          publishProgress();
-          if (doneBlocks >= budget) break;
+          batches.push(
+            runBatch(missing.slice(offset, offset + 4)).then(() =>
+              publishProgress()
+            )
+          );
         }
+        if (batches.length) await Promise.all(batches);
 
         if (!aiCancelRef.current) {
           const existingChapter = regenerate
@@ -1762,12 +1801,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
             }
             if (summaries.length) {
               try {
-                const result = await summarizeChapterWithLlm(
-                  chapter.title,
-                  summaries,
-                  settingsRef.current.llm,
-                  apiKey
-                );
+                const result = await limit(async () => {
+                  if (aiCancelRef.current) throw SUMMARY_CANCELLED;
+                  return summarizeChapterWithLlm(
+                    chapter.title,
+                    summaries,
+                    settingsRef.current.llm,
+                    apiKey
+                  );
+                });
                 await recordUsage('summary', bookId, result.usage);
                 const chapterSummary: ChapterSummary = {
                   overview: result.draft.overview,
@@ -1775,7 +1817,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 };
                 await dbSet(`cs:${bookId}:${chapter.chapterUid}`, chapterSummary);
                 await dbDelete(`csx:${bookId}:${chapter.chapterUid}`);
-              } catch {
+              } catch (error) {
+                if (error === SUMMARY_CANCELLED) return;
                 failedBlocks += 1;
               }
             }
@@ -1795,7 +1838,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           await processChapter(selected[index]);
         }
       };
-      const workerCount = Math.min(3, selected.length);
+      const workerCount = Math.min(SUMMARY_CONCURRENCY, selected.length);
       await Promise.all(
         Array.from({ length: workerCount }, () => worker())
       );
