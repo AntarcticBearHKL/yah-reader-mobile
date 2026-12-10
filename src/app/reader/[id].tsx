@@ -1,4 +1,5 @@
 import { Image } from 'expo-image';
+import { BlurTargetView } from 'expo-blur';
 import * as Font from 'expo-font';
 import { useKeepAwake } from 'expo-keep-awake';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -24,12 +25,14 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type ViewInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AiSummarySheet } from '@/components/AiSummarySheet';
 import { OfficialReader } from '@/components/OfficialReader';
 import { ReaderSettingsSheet } from '@/components/ReaderSettingsSheet';
+import { TopBlur } from '@/components/TopBlur';
 import { JustifiedParagraph } from '@/components/JustifiedParagraph';
 import { Cover } from '@/components/Cover';
 import { IconButton, SheetModal } from '@/components/ui';
@@ -128,6 +131,7 @@ export default function ReaderScreen() {
   const prefetching = useRef(new Set<number>());
   const scrollRef = useRef<any>(null);
   const tocListRef = useRef<FlatList<Chapter>>(null);
+  const blurTarget = useRef<ViewInstance>(null);
   const pendingScroll = useRef<'start' | 'end'>('start');
   const requestedPosition = useRef<'start' | 'end'>('start');
   const restoreSavedRef = useRef(true);
@@ -801,26 +805,7 @@ export default function ReaderScreen() {
   return (
     <View style={[styles.root, { backgroundColor: palette.paper }]}>
       <StatusBar style={settings.reader.theme === 'night' ? 'light' : 'dark'} />
-      {aiSummary.running && aiSummary.bookId === book.bookId ? (
-        <View style={[styles.summaryProgress, { top: insets.top }]}>
-          <View
-            style={[
-              styles.summaryProgressFill,
-              {
-                backgroundColor: colors.accent,
-                width: `${
-                  aiSummary.totalBlocks
-                    ? Math.min(100, (aiSummary.doneBlocks / aiSummary.totalBlocks) * 100)
-                    : Math.min(
-                        100,
-                        (aiSummary.doneChapters / Math.max(1, aiSummary.totalChapters)) * 100
-                      )
-                }%`,
-              },
-            ]}
-          />
-        </View>
-      ) : null}
+      <BlurTargetView ref={blurTarget} collapsable={false} style={styles.fill}>
       <ScrollView
         ref={scrollRef}
         style={styles.scroll}
@@ -1110,6 +1095,28 @@ export default function ReaderScreen() {
           </Pressable>
         )}
       </ScrollView>
+      </BlurTargetView>
+      <TopBlur target={blurTarget} color={palette.paper} dark={settings.reader.theme === 'night'} />
+      {aiSummary.running && aiSummary.bookId === book.bookId ? (
+        <View style={[styles.summaryProgress, { top: insets.top }]}>
+          <View
+            style={[
+              styles.summaryProgressFill,
+              {
+                backgroundColor: colors.accent,
+                width: `${
+                  aiSummary.totalBlocks
+                    ? Math.min(100, (aiSummary.doneBlocks / aiSummary.totalBlocks) * 100)
+                    : Math.min(
+                        100,
+                        (aiSummary.doneChapters / Math.max(1, aiSummary.totalChapters)) * 100
+                      )
+                }%`,
+              },
+            ]}
+          />
+        </View>
+      ) : null}
 
       {loading ? (
         <View
@@ -1339,6 +1346,9 @@ export default function ReaderScreen() {
 
 const styles = StyleSheet.create({
   root: {
+    flex: 1,
+  },
+  fill: {
     flex: 1,
   },
   summaryProgress: {

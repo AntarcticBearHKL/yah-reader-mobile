@@ -6,12 +6,15 @@ import {
   Text,
   TextInput,
   View,
+  type ViewInstance,
 } from 'react-native';
 import { Search, X } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
+import { BlurTargetView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Cover } from '@/components/Cover';
+import { TopBlur } from '@/components/TopBlur';
 import { EmptyMark } from '@/components/ui';
 import { isReading } from '@/lib/format';
 import { colors, fonts, spacing } from '@/lib/theme';
@@ -25,6 +28,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   const [query, setQuery] = useState('');
   const atTop = useRef(true);
   const dragStartAtTop = useRef(false);
+  const blurTarget = useRef<ViewInstance>(null);
 
   const books = shelf?.books ?? [];
 
@@ -109,45 +113,48 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
 
   return (
     <View style={styles.root}>
-      {searchHeader}
-      <FlatList
-        data={data}
-        keyExtractor={(item) => item.bookId}
-        renderItem={({ item }) => (
-          <Pressable
-            onPress={() => openBook(item)}
-            style={({ pressed }) => [styles.bookRow, pressed ? styles.pressed : null]}>
-            <Cover book={item} size="sm" />
-            <Text style={styles.bookTitle} numberOfLines={1}>
-              {item.title}
-            </Text>
-          </Pressable>
-        )}
-        contentContainerStyle={[
-          styles.list,
-          {
-            paddingTop: searchOpen ? 2 : insets.top + 10,
-            paddingBottom: 132 + insets.bottom,
-            flexGrow: data.length ? 0 : 1,
-          },
-        ]}
-        showsVerticalScrollIndicator={false}
-        initialNumToRender={16}
-        maxToRenderPerBatch={16}
-        windowSize={9}
-        scrollEventThrottle={16}
-        onScroll={onScroll}
-        onScrollBeginDrag={onScrollBeginDrag}
-        onScrollEndDrag={onScrollEndDrag}
-        ListEmptyComponent={<EmptyMark />}
-        ListFooterComponent={
-          mode === 'shelf' && !searchOpen && allBooks.length > 10 ? (
-            <Text style={styles.shelfHint}>
-              最近 10 本 · 共 {allBooks.length} 本，搜索查看全部
-            </Text>
-          ) : undefined
-        }
-      />
+      <BlurTargetView ref={blurTarget} collapsable={false} style={styles.fill}>
+        {searchHeader}
+        <FlatList
+          data={data}
+          keyExtractor={(item) => item.bookId}
+          renderItem={({ item }) => (
+            <Pressable
+              onPress={() => openBook(item)}
+              style={({ pressed }) => [styles.bookRow, pressed ? styles.pressed : null]}>
+              <Cover book={item} size="sm" />
+              <Text style={styles.bookTitle} numberOfLines={1}>
+                {item.title}
+              </Text>
+            </Pressable>
+          )}
+          contentContainerStyle={[
+            styles.list,
+            {
+              paddingTop: searchOpen ? 2 : insets.top + 10,
+              paddingBottom: 132 + insets.bottom,
+              flexGrow: data.length ? 0 : 1,
+            },
+          ]}
+          showsVerticalScrollIndicator={false}
+          initialNumToRender={16}
+          maxToRenderPerBatch={16}
+          windowSize={9}
+          scrollEventThrottle={16}
+          onScroll={onScroll}
+          onScrollBeginDrag={onScrollBeginDrag}
+          onScrollEndDrag={onScrollEndDrag}
+          ListEmptyComponent={<EmptyMark />}
+          ListFooterComponent={
+            mode === 'shelf' && !searchOpen && allBooks.length > 10 ? (
+              <Text style={styles.shelfHint}>
+                最近 10 本 · 共 {allBooks.length} 本，搜索查看全部
+              </Text>
+            ) : undefined
+          }
+        />
+      </BlurTargetView>
+      <TopBlur target={blurTarget} color={colors.background} />
     </View>
   );
 }
@@ -156,6 +163,9 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  fill: {
+    flex: 1,
   },
   searchHeader: {
     paddingHorizontal: spacing.three,
