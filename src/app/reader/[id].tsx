@@ -5,17 +5,12 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import {
   ArrowLeft,
-  Check,
-  Download,
   ExternalLink,
   List,
   QrCode,
   RefreshCw,
   Search,
-  Sparkles,
   Type,
-  Wand2,
-  X,
 } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
@@ -95,14 +90,11 @@ export default function ReaderScreen() {
     reportReadingTime,
     settings,
     agentOpen,
-    openAgent,
     relogin,
     showLogin,
     status,
     shelf,
     preloadState,
-    preloadBook,
-    cancelPreload,
     aiSummary,
     cancelAiSummary,
   } = useApp();
@@ -110,9 +102,6 @@ export default function ReaderScreen() {
   const bookDetail = detail?.book.bookId === id ? detail : null;
   const book = bookDetail?.book;
   const shelfBook = shelf?.books.find((item) => item.bookId === id);
-  const bookPreload =
-    book && preloadState?.bookId === book.bookId ? preloadState : null;
-  const preloading = Boolean(bookPreload?.running);
   const chapters = useMemo(() => bookDetail?.chapters ?? [], [bookDetail]);
   const [uid, setUid] = useState<number | undefined>(undefined);
   const [content, setContent] = useState<ChapterContent | null>(null);
@@ -135,19 +124,6 @@ export default function ReaderScreen() {
   const [expandedBlocks, setExpandedBlocks] = useState<Set<string>>(() => new Set());
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
-  const downloadedCount = book
-    ? book.imported
-      ? chapters.length
-      : chapters.filter((chapter) => downloadedUids.has(chapter.chapterUid)).length
-    : 0;
-  const downloadTotal = bookPreload?.total ?? chapters.length;
-  const downloadDone = preloading
-    ? bookPreload?.done ?? downloadedCount
-    : downloadedCount;
-  const downloadPercent = downloadTotal
-    ? Math.min(100, Math.round((downloadDone / downloadTotal) * 100))
-    : 0;
-  const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
   const cache = useRef(new Map<number, ChapterContent>());
   const prefetching = useRef(new Set<number>());
   const scrollRef = useRef<any>(null);
@@ -1189,32 +1165,6 @@ export default function ReaderScreen() {
               { backgroundColor: palette.paper, borderColor: palette.line },
             ]}>
             <IconButton
-              icon={ArrowLeft}
-              onPress={() => router.back()}
-              color={palette.text}
-              size={21}
-              style={styles.dockButton}
-            />
-            <IconButton
-              icon={Sparkles}
-              onPress={() => {
-                void openAgent(book.bookId).then(() => router.push('/agent'));
-              }}
-              color={palette.text}
-              size={21}
-              style={styles.dockButton}
-            />
-            <IconButton
-              icon={Wand2}
-              onPress={() => {
-                setAiWholeBook(false);
-                setAiSheetOpen(true);
-              }}
-              color={aiMode ? colors.accentDeep : palette.text}
-              size={20}
-              style={styles.dockButton}
-            />
-            <IconButton
               icon={List}
               onPress={() => setTocOpen(true)}
               color={palette.text}
@@ -1228,28 +1178,6 @@ export default function ReaderScreen() {
               size={21}
               style={styles.dockButton}
             />
-            <IconButton
-              icon={ExternalLink}
-              onPress={() => setOfficialOpen(true)}
-              color={palette.text}
-              size={19}
-              style={styles.dockButton}
-            />
-            {!book.imported ? (
-              <IconButton
-                icon={preloading ? X : Download}
-                onPress={() => {
-                  if (preloading) {
-                    cancelPreload();
-                  } else {
-                    void preloadBook(book.bookId);
-                  }
-                }}
-                color={preloading ? colors.accentDeep : palette.text}
-                size={20}
-                style={styles.dockButton}
-              />
-            ) : null}
           </View>
         </View>
       )}
@@ -1261,78 +1189,6 @@ export default function ReaderScreen() {
         padded={false}
         showGrabber={false}>
         <View style={styles.toc}>
-          <View style={styles.tocActions}>
-            {!book.imported ? (
-              <Pressable
-                disabled={downloadComplete}
-                onPress={() => {
-                  if (downloadComplete) return;
-                  if (preloading) {
-                    cancelPreload();
-                  } else {
-                    void preloadBook(book.bookId);
-                  }
-                }}
-                style={({ pressed }) => [
-                  styles.tocAction,
-                  downloadComplete ? styles.tocActionDone : null,
-                  pressed ? styles.pressed : null,
-                ]}>
-                {preloading ? (
-                  <ActivityIndicator size="small" color={colors.accentDeep} />
-                ) : downloadComplete ? (
-                  <Check size={13} color={colors.accentDeep} strokeWidth={2} />
-                ) : (
-                  <Download size={13} color={colors.accentDeep} strokeWidth={1.9} />
-                )}
-                <Text style={styles.tocActionText}>
-                  {preloading
-                    ? `取消下载 ${downloadPercent}%`
-                    : downloadComplete
-                      ? '下载完 100%'
-                      : `下载全书 ${downloadPercent}%`}
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              onPress={() => {
-                setTocOpen(false);
-                setAiWholeBook(true);
-                setAiSheetOpen(true);
-              }}
-              style={({ pressed }) => [
-                styles.tocAction,
-                pressed ? styles.pressed : null,
-              ]}>
-              <Sparkles size={13} color={colors.accentDeep} strokeWidth={1.9} />
-              <Text style={styles.tocActionText}>
-                {aiSummary.running && aiSummary.bookId === book.bookId
-                  ? `摘要中 ${aiSummary.doneChapters}/${aiSummary.totalChapters}`
-                  : '摘要全书'}
-              </Text>
-            </Pressable>
-          </View>
-          {!book.imported ? (
-            <View style={styles.downloadStatus}>
-              <View style={styles.downloadTrack}>
-                <View
-                  style={[
-                    styles.downloadFill,
-                    { width: `${downloadPercent}%` },
-                  ]}
-                />
-              </View>
-              <Text style={styles.downloadStatusText}>
-                {downloadComplete
-                  ? '下载完'
-                  : preloading
-                    ? `下载中 ${downloadPercent}%`
-                    : `已下载 ${downloadPercent}%`}
-                {' · '}
-                {downloadDone}/{downloadTotal} 章
-              </Text>
-            </View>
-          ) : null}
           <View style={styles.tocSearch}>
             <Search size={14} color={colors.faint} strokeWidth={1.8} />
             <TextInput
@@ -1678,52 +1534,7 @@ const styles = StyleSheet.create({
   toc: {
     flex: 1,
     paddingHorizontal: spacing.three,
-    paddingTop: 18,
-  },
-  tocActions: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 12,
-  },
-  tocAction: {
-    flex: 1,
-    minHeight: 36,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.accentLine,
-    backgroundColor: colors.panel,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  tocActionText: {
-    color: colors.accentDeep,
-    fontFamily: fonts.bold,
-    fontSize: 10,
-  },
-  tocActionDone: {
-    opacity: 0.72,
-  },
-  downloadStatus: {
-    gap: 4,
-    marginTop: -4,
-    marginBottom: 10,
-  },
-  downloadTrack: {
-    height: 2,
-    borderRadius: 1,
-    backgroundColor: colors.line,
-    overflow: 'hidden',
-  },
-  downloadFill: {
-    height: '100%',
-    backgroundColor: colors.accent,
-  },
-  downloadStatusText: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9,
+    paddingTop: 12,
   },
   tocSearch: {
     minHeight: 40,
