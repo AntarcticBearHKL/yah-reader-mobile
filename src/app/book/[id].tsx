@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AiSummarySheet } from '@/components/AiSummarySheet';
 import { Cover } from '@/components/Cover';
-import { Chip, EmptyMark, IconButton, SectionLabel } from '@/components/ui';
+import { EmptyMark, IconButton, SectionLabel } from '@/components/ui';
 import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
 import { formatCount, formatRating, truncate } from '@/lib/format';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
@@ -287,12 +287,6 @@ export default function BookScreen() {
         </View>
 
         {book.intro ? <Text style={styles.intro}>{truncate(book.intro, 420)}</Text> : null}
-
-        <View style={styles.tabs}>
-          <Chip label="目录" active={tab === 'chapters'} onPress={() => setTab('chapters')} />
-          <Chip label="划线" active={tab === 'highlights'} onPress={() => setTab('highlights')} />
-          <Chip label="想法" active={tab === 'thoughts'} onPress={() => setTab('thoughts')} />
-        </View>
 
         {tab === 'chapters' ? (
           chapters.length ? (
@@ -581,11 +575,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 21,
-  },
-  tabs: {
-    flexDirection: 'row',
-    gap: 2,
-    marginTop: 2,
   },
   chapters: {
     marginTop: -6,
