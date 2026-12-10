@@ -60,7 +60,6 @@ export default function BookScreen() {
     loadBook,
     preloadState,
     preloadBook,
-    cancelPreload,
     aiSummary,
     startAiSummary,
     cancelAiSummary,
@@ -180,12 +179,23 @@ export default function BookScreen() {
   const summaryComplete =
     chapters.length > 0 && summarizedUids.size >= chapters.length;
   const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
+  const downloadPercent = downloadTotal
+    ? Math.min(100, Math.round((downloadDone / downloadTotal) * 100))
+    : 0;
+  const summaryPercent = summaryComplete
+    ? 100
+    : summaryRunning
+      ? Math.min(
+          100,
+          Math.round(
+            aiSummary.totalBlocks
+              ? (aiSummary.doneBlocks / aiSummary.totalBlocks) * 100
+              : (aiSummary.doneChapters / Math.max(1, aiSummary.totalChapters)) * 100
+          )
+        )
+      : 0;
   const toggleDownload = () => {
-    if (downloadComplete) return;
-    if (preloading) {
-      cancelPreload();
-      return;
-    }
+    if (downloadComplete || preloading) return;
     void preloadBook(book.bookId);
   };
   const showSummaryProgress = () => {
@@ -285,15 +295,23 @@ export default function BookScreen() {
         <View style={styles.bookActions}>
           {!book.imported ? (
             <Pressable
-              disabled={downloadComplete}
+              disabled={downloadComplete || preloading}
               onPress={toggleDownload}
               style={({ pressed }) => [
                 styles.bookAction,
                 downloadComplete ? styles.bookActionDone : null,
                 pressed ? styles.pressed : null,
               ]}>
-              <Text style={styles.bookActionText}>
-                {downloadComplete ? '下载完' : '下载'}
+              <View style={styles.bookActionTrack} />
+              <View
+                style={[styles.bookActionFill, { width: `${downloadPercent}%` }]}
+              />
+              <Text style={[styles.bookActionText, styles.bookActionLabel]}>
+                {downloadComplete
+                  ? '下载完'
+                  : preloading
+                    ? `下载中 ${downloadPercent}%`
+                    : '下载'}
               </Text>
             </Pressable>
           ) : null}
@@ -311,8 +329,16 @@ export default function BookScreen() {
               summaryComplete ? styles.bookActionDone : null,
               pressed ? styles.pressed : null,
             ]}>
-            <Text style={styles.bookActionText}>
-              {summaryComplete ? '摘要完' : summaryRunning ? '摘要中' : '摘要'}
+            <View style={styles.bookActionTrack} />
+            <View
+              style={[styles.bookActionFill, { width: `${summaryPercent}%` }]}
+            />
+            <Text style={[styles.bookActionText, styles.bookActionLabel]}>
+              {summaryComplete
+                ? '摘要完'
+                : summaryRunning
+                  ? `摘要中 ${summaryPercent}%`
+                  : '摘要'}
             </Text>
           </Pressable>
         </View>
@@ -492,6 +518,25 @@ const styles = StyleSheet.create({
     backgroundColor: colors.panel,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  bookActionTrack: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(185, 111, 61, 0.10)',
+  },
+  bookActionFill: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(185, 111, 61, 0.22)',
+  },
+  bookActionLabel: {
+    zIndex: 1,
   },
   bookActionText: {
     color: colors.accentDeep,
