@@ -2,19 +2,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowLeft,
   BookOpen,
-  Check,
-  Download,
-  ExternalLink,
   FileText,
-  MoreHorizontal,
   RefreshCw,
-  Sparkles,
-  Trash2,
-  Upload,
 } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -25,9 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AiSummarySheet } from '@/components/AiSummarySheet';
 import { Cover } from '@/components/Cover';
-import { OfficialReader } from '@/components/OfficialReader';
-import { Chip, EmptyMark, IconButton, SectionLabel, SheetModal } from '@/components/ui';
-import { webReaderUrl } from '@/lib/chapter';
+import { Chip, EmptyMark, IconButton, SectionLabel } from '@/components/ui';
 import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
 import { formatCount, formatRating, truncate } from '@/lib/format';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
@@ -68,9 +58,6 @@ export default function BookScreen() {
     detail,
     detailLoading,
     loadBook,
-    openAgent,
-    importBook,
-    removeImport,
     preloadState,
     preloadBook,
     cancelPreload,
@@ -79,11 +66,8 @@ export default function BookScreen() {
     usageVersion,
   } = useApp();
   const [tab, setTab] = useState<DetailTab>(initialTab === 'highlights' ? 'highlights' : 'chapters');
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [officialOpen, setOfficialOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [wholeAi, setWholeAi] = useState(false);
-  const [importing, setImporting] = useState(false);
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
   const [bookUsage, setBookUsage] = useState<BookUsage>({
@@ -173,25 +157,6 @@ export default function BookScreen() {
     });
   };
 
-  const doImport = async () => {
-    if (!book || importing) return;
-    setImporting(true);
-    try {
-      await importBook(book.bookId, book.title);
-    } catch {
-      // The picker can be cancelled or the file can be unreadable.
-    } finally {
-      setImporting(false);
-      setMenuOpen(false);
-    }
-  };
-
-  const doRemove = async () => {
-    if (!book) return;
-    await removeImport(book.bookId);
-    setMenuOpen(false);
-  };
-
   if (detailLoading && !book) {
     return (
       <View style={[styles.loading, { paddingTop: insets.top }]}>
@@ -212,7 +177,6 @@ export default function BookScreen() {
 
   const bookPreload = preloadState?.bookId === book.bookId ? preloadState : null;
   const preloading = Boolean(bookPreload?.running);
-  const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
   const downloadedChapters = book.imported
     ? chapters.length
     : chapters.filter((chapter) => downloadedUids.has(chapter.chapterUid)).length;
@@ -227,6 +191,8 @@ export default function BookScreen() {
   const summaryCoverage = chapters.length
     ? Math.round((summarizedUids.size / chapters.length) * 100)
     : 0;
+  const summaryComplete =
+    chapters.length > 0 && summarizedUids.size >= chapters.length;
   const toggleDownload = () => {
     if (downloadComplete) return;
     if (preloading) {
@@ -238,28 +204,14 @@ export default function BookScreen() {
 
   return (
     <View style={styles.root}>
-      <View style={[styles.header, { paddingTop: insets.top + 4 }]}>
-        <IconButton icon={ArrowLeft} onPress={() => router.back()} color={colors.textSoft} size={19} />
-        <View style={styles.headerRight}>
-          <IconButton
-            icon={Sparkles}
-            onPress={() => {
-              void openAgent(book.bookId).then(() => router.push('/agent'));
-            }}
-            color={colors.accent}
-            size={19}
-          />
-          <IconButton
-            icon={MoreHorizontal}
-            onPress={() => setMenuOpen(true)}
-            color={colors.dim}
-            size={20}
-          />
-        </View>
-      </View>
-
       <ScrollView
-        contentContainerStyle={[styles.scroll, { paddingBottom: 120 + insets.bottom }]}
+        contentContainerStyle={[
+          styles.scroll,
+          {
+            paddingTop: insets.top + 14,
+            paddingBottom: 120 + insets.bottom,
+          },
+        ]}
         showsVerticalScrollIndicator={false}>
         <View style={styles.hero}>
           <Cover book={book} size="lg" />
@@ -306,19 +258,14 @@ export default function BookScreen() {
                 downloadComplete ? styles.bookActionDone : null,
                 pressed ? styles.pressed : null,
               ]}>
-              {preloading ? (
-                <ActivityIndicator size="small" color={colors.accentDeep} />
-              ) : downloadComplete ? (
-                <Check size={15} color={colors.accentDeep} strokeWidth={2} />
-              ) : (
-                <Download size={15} color={colors.accentDeep} strokeWidth={1.9} />
-              )}
+              <View
+                style={[
+                  styles.bookActionFill,
+                  { width: `${downloadPercent}%` },
+                ]}
+              />
               <Text style={styles.bookActionText}>
-                {preloading
-                  ? `取消下载 ${downloadPercent}%`
-                  : downloadComplete
-                    ? '下载完 100%'
-                    : `下载全书 ${downloadPercent}%`}
+                {downloadComplete ? '下载完' : '下载'}
               </Text>
             </Pressable>
           ) : null}
@@ -328,36 +275,17 @@ export default function BookScreen() {
               setAiOpen(true);
             }}
             style={({ pressed }) => [styles.bookAction, pressed ? styles.pressed : null]}>
-            <Sparkles size={15} color={colors.accentDeep} strokeWidth={1.9} />
+            <View
+              style={[
+                styles.bookActionFill,
+                { width: `${summaryCoverage}%` },
+              ]}
+            />
             <Text style={styles.bookActionText}>
-              {summaryRunning
-                ? `摘要中 ${aiSummary.doneChapters}/${aiSummary.totalChapters}`
-                : '摘要全书'}
+              {summaryComplete ? '摘要完' : '摘要'}
             </Text>
           </Pressable>
         </View>
-
-        {!book.imported ? (
-          <View style={styles.downloadStatus}>
-            <View style={styles.downloadTrack}>
-              <View
-                style={[
-                  styles.downloadFill,
-                  { width: `${downloadPercent}%` },
-                ]}
-              />
-            </View>
-            <Text style={styles.downloadStatusText}>
-              {downloadComplete
-                ? '下载完'
-                : preloading
-                  ? `下载中 ${downloadPercent}%`
-                  : `已下载 ${downloadPercent}%`}
-              {' · '}
-              {downloadDone}/{downloadTotal} 章
-            </Text>
-          </View>
-        ) : null}
 
         <View style={styles.costBlock}>
           <SectionLabel>AI 成本</SectionLabel>
@@ -503,15 +431,6 @@ export default function BookScreen() {
 
       <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 10) }]}>
         <Pressable
-          onPress={() => {
-            setWholeAi(false);
-            setAiOpen(true);
-          }}
-          style={({ pressed }) => [styles.aiButton, pressed ? styles.pressed : null]}>
-          <Sparkles size={16} color={colors.accentDeep} strokeWidth={1.9} />
-          <Text style={styles.aiText}>AI 总结</Text>
-        </Pressable>
-        <Pressable
           onPress={() => read()}
           style={({ pressed }) => [styles.readButton, pressed ? styles.pressed : null]}>
           <BookOpen size={17} color={colors.background} strokeWidth={1.9} />
@@ -532,53 +451,6 @@ export default function BookScreen() {
           router.push({ pathname: '/reader/[id]', params: { id: book.bookId } });
         }}
       />
-
-      <SheetModal visible={menuOpen} onClose={() => setMenuOpen(false)}>
-        <View style={styles.menu}>
-          <Pressable
-            onPress={() => {
-              setMenuOpen(false);
-              setOfficialOpen(true);
-            }}
-            style={({ pressed }) => [styles.menuRow, pressed ? styles.pressed : null]}>
-            <ExternalLink size={17} color={colors.dim} strokeWidth={1.8} />
-            <Text style={styles.menuLabel}>官方阅读</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => void doImport()}
-            style={({ pressed }) => [styles.menuRow, pressed ? styles.pressed : null]}>
-            {importing ? (
-              <ActivityIndicator size="small" color={colors.faint} />
-            ) : (
-              <Upload size={17} color={colors.dim} strokeWidth={1.8} />
-            )}
-            <Text style={styles.menuLabel}>导入正文</Text>
-          </Pressable>
-          {book.imported ? (
-            <Pressable
-              onPress={() => void doRemove()}
-              style={({ pressed }) => [styles.menuRow, pressed ? styles.pressed : null]}>
-              <Trash2 size={17} color={colors.dim} strokeWidth={1.8} />
-              <Text style={styles.menuLabel}>移除正文</Text>
-            </Pressable>
-          ) : null}
-          <Pressable
-            onPress={() => {
-              setMenuOpen(false);
-              if (id) void loadBook(id, true, true);
-            }}
-            style={({ pressed }) => [styles.menuRow, pressed ? styles.pressed : null]}>
-            <RefreshCw size={17} color={colors.dim} strokeWidth={1.8} />
-            <Text style={styles.menuLabel}>同步</Text>
-          </Pressable>
-        </View>
-      </SheetModal>
-
-      <OfficialReader
-        visible={officialOpen}
-        url={webReaderUrl(book.bookId, book.readerLink)}
-        onClose={() => setOfficialOpen(false)}
-      />
     </View>
   );
 }
@@ -587,16 +459,6 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.background,
-  },
-  header: {
-    minHeight: 44,
-    paddingHorizontal: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  headerRight: {
-    flexDirection: 'row',
   },
   scroll: {
     paddingHorizontal: spacing.three,
@@ -715,37 +577,25 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.accentLine,
     backgroundColor: colors.panel,
-    flexDirection: 'row',
+    overflow: 'hidden',
+    position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
+  },
+  bookActionFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: colors.selected,
   },
   bookActionText: {
     color: colors.accentDeep,
     fontFamily: fonts.bold,
-    fontSize: 11.5,
+    fontSize: 12,
   },
   bookActionDone: {
     opacity: 0.72,
-  },
-  downloadStatus: {
-    gap: 4,
-    marginTop: -4,
-  },
-  downloadTrack: {
-    height: 2,
-    borderRadius: 1,
-    backgroundColor: colors.line,
-    overflow: 'hidden',
-  },
-  downloadFill: {
-    height: '100%',
-    backgroundColor: colors.accent,
-  },
-  downloadStatusText: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9,
   },
   costBlock: {
     gap: 8,
@@ -890,7 +740,7 @@ const styles = StyleSheet.create({
     borderTopColor: colors.line,
   },
   readButton: {
-    flex: 1.35,
+    flex: 1,
     minHeight: 48,
     borderRadius: 24,
     backgroundColor: colors.accent,
@@ -898,23 +748,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexDirection: 'row',
     gap: 8,
-  },
-  aiButton: {
-    flex: 1,
-    minHeight: 48,
-    borderRadius: 24,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.accentLine,
-    backgroundColor: colors.panel,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 7,
-  },
-  aiText: {
-    color: colors.accentDeep,
-    fontFamily: fonts.bold,
-    fontSize: 12,
   },
   readText: {
     color: colors.background,
@@ -924,22 +757,6 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.6,
-  },
-  menu: {
-    paddingBottom: 12,
-  },
-  menuRow: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
-  },
-  menuLabel: {
-    color: colors.textSoft,
-    fontFamily: fonts.regular,
-    fontSize: 14,
   },
   loading: {
     flex: 1,
