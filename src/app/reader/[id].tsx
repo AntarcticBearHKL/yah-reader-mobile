@@ -55,6 +55,7 @@ import { useApp } from '@/state/app';
 import type {
   AiBookState,
   BlockSummary,
+  Chapter,
   ChapterBlock,
   ChapterContent,
   ChapterSummary,
@@ -132,7 +133,6 @@ export default function ReaderScreen() {
   const [blockSummaries, setBlockSummaries] = useState<Record<string, BlockSummary>>({});
   const [chapterSummary, setChapterSummary] = useState<ChapterSummary | null>(null);
   const [expandedBlocks, setExpandedBlocks] = useState<Set<string>>(() => new Set());
-  const [readUids, setReadUids] = useState<Set<number>>(() => new Set());
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
   const downloadedCount = book
@@ -151,8 +151,10 @@ export default function ReaderScreen() {
   const cache = useRef(new Map<number, ChapterContent>());
   const prefetching = useRef(new Set<number>());
   const scrollRef = useRef<any>(null);
+  const tocListRef = useRef<FlatList<Chapter>>(null);
   const pendingScroll = useRef<'start' | 'end'>('start');
   const requestedPosition = useRef<'start' | 'end'>('start');
+  const restoreSavedRef = useRef(true);
   const switching = useRef(false);
   const metrics = useRef({ y: 0, viewport: 0, content: 0 });
   const wrapperY = useRef(0);
@@ -247,13 +249,6 @@ export default function ReaderScreen() {
     rangeEndIndex < 0 ||
     (index >= rangeStartIndex && index <= rangeEndIndex);
 
-  const readBefore = useMemo(() => {
-    const set = new Set<number>();
-    const currentIndex = chapters.findIndex((item) => item.chapterUid === uid);
-    for (let i = 0; i < currentIndex; i += 1) set.add(chapters[i].chapterUid);
-    return set;
-  }, [chapters, uid]);
-
   useEffect(() => {
     if (!id) return;
     let alive = true;
@@ -272,12 +267,10 @@ export default function ReaderScreen() {
     let alive = true;
     const bookId = book.bookId;
     void Promise.all([
-      dbGet<number[]>(`read:${bookId}`),
       downloadedChapterUids(bookId),
       summarizedChapterUids(bookId),
-    ]).then(([read, storedDownloaded, storedSummarized]) => {
+    ]).then(([storedDownloaded, storedSummarized]) => {
       if (!alive) return;
-      setReadUids(new Set(read ?? []));
       const downloaded = new Set(storedDownloaded);
       for (const value of cache.current.keys()) downloaded.add(value);
       setDownloadedUids(downloaded);
@@ -437,11 +430,16 @@ export default function ReaderScreen() {
     scrollRef.current?.scrollTo({ y, animated: false });
   };
 
-  const selectChapter = (target: number, position: 'start' | 'end' = 'start') => {
+  const selectChapter = (
+    target: number,
+    position: 'start' | 'end' = 'start',
+    restoreSaved = true
+  ) => {
     if (switching.current || loading) return;
     if (uid === target) return;
     persistPositionNow();
     requestedPosition.current = position;
+    restoreSavedRef.current = restoreSaved;
     switching.current = true;
     setTocOpen(false);
     setUid(target);
@@ -449,7 +447,7 @@ export default function ReaderScreen() {
 
   const goPrevious = () => {
     const previous = chapters[index - 1];
-    if (previous) selectChapter(previous.chapterUid, 'end');
+    if (previous) selectChapter(previous.chapterUid, 'end', false);
   };
 
   const toggleDock = () => setDockHidden((value) => !value);
@@ -470,7 +468,7 @@ export default function ReaderScreen() {
 
   const goNext = () => {
     const next = chapters[index + 1];
-    if (next) selectChapter(next.chapterUid, 'start');
+    if (next) selectChapter(next.chapterUid, 'start', false);
   };
 
   const [appState, setAppState] = useState(AppState.currentState);
@@ -546,15 +544,19 @@ export default function ReaderScreen() {
   );
 
   const load = async (target: number, position: 'start' | 'end' = 'start') => {
+    const restoreSaved = restoreSavedRef.current;
+    restoreSavedRef.current = true;
     if (!book) return;
     pendingScroll.current = position;
     setTocOpen(false);
     setError(false);
     restoreTarget.current = null;
-    const saved = await dbGet<SavedPosition>(
-      `position:${book.bookId}:${target}`
-    ).catch(() => null);
-    if (saved) restoreTarget.current = { ...saved, chapterUid: target };
+    if (restoreSaved) {
+      const saved = await dbGet<SavedPosition>(
+        `position:${book.bookId}:${target}`
+      ).catch(() => null);
+      if (saved) restoreTarget.current = { ...saved, chapterUid: target };
+    }
     const cached = cache.current.get(target);
     if (cached) {
       resetReadingMetrics();
@@ -651,6 +653,7 @@ export default function ReaderScreen() {
 
     let initialTimer: ReturnType<typeof setTimeout> | null = null;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let endTimer: ReturnType<typeof setTimeout> | null = null;
 
     const fallback = () => {
       if (position === 'end') {
@@ -669,11 +672,17 @@ export default function ReaderScreen() {
       }, 1600);
     } else {
       initialTimer = setTimeout(fallback, 60);
+      if (position === 'end') {
+        endTimer = setTimeout(() => {
+          scrollRef.current?.scrollToEnd({ animated: false });
+        }, 500);
+      }
     }
 
     return () => {
       if (initialTimer) clearTimeout(initialTimer);
       if (fallbackTimer) clearTimeout(fallbackTimer);
+      if (endTimer) clearTimeout(endTimer);
     };
   }, [content]);
 
@@ -750,6 +759,22 @@ export default function ReaderScreen() {
     if (!needle) return chapters;
     return chapters.filter((item) => item.title.toLowerCase().includes(needle));
   }, [chapters, tocQuery]);
+
+  useEffect(() => {
+    if (!tocOpen || tocQuery.trim()) return;
+    const currentIndex = filteredChapters.findIndex(
+      (item) => item.chapterUid === uid
+    );
+    if (currentIndex < 0) return;
+    const timer = setTimeout(() => {
+      tocListRef.current?.scrollToIndex({
+        index: currentIndex,
+        viewPosition: 0.5,
+        animated: false,
+      });
+    }, 160);
+    return () => clearTimeout(timer);
+  }, [tocOpen, uid, filteredChapters, tocQuery]);
 
   if (!bookDetail) {
     const failed = openingTried && !detailLoading;
@@ -1322,16 +1347,28 @@ export default function ReaderScreen() {
             />
           </View>
           <FlatList
+            ref={tocListRef}
             data={filteredChapters}
             keyExtractor={(item) => String(item.chapterUid)}
             style={styles.tocList}
             contentContainerStyle={{ paddingBottom: 28 }}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
+            onScrollToIndexFailed={(info) => {
+              tocListRef.current?.scrollToOffset({
+                offset: info.averageItemLength * info.index,
+                animated: false,
+              });
+              setTimeout(() => {
+                tocListRef.current?.scrollToIndex({
+                  index: info.index,
+                  viewPosition: 0.5,
+                  animated: false,
+                });
+              }, 120);
+            }}
             renderItem={({ item }) => {
               const active = item.chapterUid === uid;
-              const read =
-                active || readBefore.has(item.chapterUid) || readUids.has(item.chapterUid);
               const downloaded = book.imported || downloadedUids.has(item.chapterUid);
               const summarized = summarizedUids.has(item.chapterUid);
               const level = Math.max(1, Math.min(4, item.level || 1));
@@ -1360,7 +1397,6 @@ export default function ReaderScreen() {
                         left: 8 + (level - 1) * 18 - (active ? 4.5 : 3.5),
                         top: active ? 17 : 18,
                       },
-                      read ? styles.tocDotRead : null,
                       active ? styles.tocDotActive : null,
                     ]}
                   />
@@ -1376,28 +1412,23 @@ export default function ReaderScreen() {
                             level === 1 || active ? fonts.bold : fonts.regular,
                           color: active
                             ? colors.accentDeep
-                            : read
-                              ? colors.dim
-                              : level === 1
-                                ? colors.text
-                                : colors.textSoft,
+                            : level === 1
+                              ? colors.text
+                              : colors.textSoft,
                         },
                       ]}>
                       {item.title}
                     </Text>
                     <View style={styles.tocMeta}>
-                      <Text
-                        style={[
-                          styles.tocMetaText,
-                          active
-                            ? styles.tocMetaActive
-                            : read
-                              ? styles.tocMetaRead
-                              : null,
-                        ]}>
-                        {active ? '在读' : read ? '读过' : '未读'}
-                      </Text>
-                      <View style={styles.tocMetaDot} />
+                      {active ? (
+                        <>
+                          <Text
+                            style={[styles.tocMetaText, styles.tocMetaActive]}>
+                            读到
+                          </Text>
+                          <View style={styles.tocMetaDot} />
+                        </>
+                      ) : null}
                       <Text
                         style={[
                           styles.tocMetaText,
@@ -1738,10 +1769,6 @@ const styles = StyleSheet.create({
     borderColor: colors.lineStrong,
     backgroundColor: colors.background,
   },
-  tocDotRead: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
-  },
   tocDotActive: {
     width: 9,
     height: 9,
@@ -1767,9 +1794,6 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     lineHeight: 13,
     letterSpacing: 0.4,
-  },
-  tocMetaRead: {
-    color: colors.accent,
   },
   tocMetaActive: {
     color: colors.accentDeep,
