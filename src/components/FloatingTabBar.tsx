@@ -1,6 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { Sparkles } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -23,8 +21,7 @@ export function FloatingTabBar({
 }) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const router = useRouter();
-  const { openAgent, agentOpen, setSearchOpen } = useApp();
+  const { setSearchOpen } = useApp();
   const barWidth = Math.min(width - 24, 460);
 
   const pressTab = (routeKey: string, focused: boolean) => {
@@ -80,26 +77,6 @@ export function FloatingTabBar({
             </Pressable>
           );
         })}
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Agent"
-          accessibilityState={agentOpen ? { selected: true } : {}}
-          onPress={() => {
-            setSearchOpen(false);
-            void openAgent().then(() => router.push('/agent'));
-          }}
-          style={({ pressed }) => [styles.item, pressed ? styles.pressed : null]}>
-          <View style={styles.iconWrap}>
-            <Sparkles
-              size={21}
-              color={agentOpen ? colors.accentDeep : colors.faint}
-              strokeWidth={1.8}
-            />
-          </View>
-          <Text style={[styles.label, agentOpen ? styles.labelActive : null]}>Agent</Text>
-          <View style={[styles.dot, agentOpen ? styles.dotActive : null]} />
-        </Pressable>
       </View>
     </View>
   );
