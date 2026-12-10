@@ -29,7 +29,6 @@ import {
   type BookUsage,
 } from '@/lib/usage';
 import { useApp } from '@/state/app';
-import type { DetailTab } from '@/types';
 
 function DataCell({
   label,
@@ -52,7 +51,7 @@ function DataCell({
 }
 
 export default function BookScreen() {
-  const { id, tab: initialTab } = useLocalSearchParams<{ id: string; tab?: string }>();
+  const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {
@@ -69,7 +68,6 @@ export default function BookScreen() {
     getBookUsage,
     usageVersion,
   } = useApp();
-  const [tab, setTab] = useState<DetailTab>(initialTab === 'highlights' ? 'highlights' : 'chapters');
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
   const [bookUsage, setBookUsage] = useState<BookUsage>({
@@ -82,19 +80,11 @@ export default function BookScreen() {
     if (detail?.book.bookId !== id) void loadBook(id, false, true);
   }, [detail?.book.bookId, id, loadBook]);
 
-  useEffect(() => {
-    if (initialTab === 'highlights' || initialTab === 'thoughts' || initialTab === 'chapters') {
-      setTab(initialTab);
-    }
-  }, [initialTab]);
-
   const book = detail?.book.bookId === id ? detail.book : null;
   const chapters = useMemo(
     () => (detail?.book.bookId === id ? detail.chapters : []),
     [detail, id]
   );
-  const highlights = detail?.book.bookId === id ? detail.highlights : [];
-  const thoughts = detail?.book.bookId === id ? detail.thoughts : [];
   const progress = detail?.book.bookId === id ? detail.progress : undefined;
   const value = Math.max(0, Math.min(100, progress?.progress ?? book?.progress ?? 0));
   const chapterWordCounts = chapters
@@ -151,11 +141,11 @@ export default function BookScreen() {
     };
   }, [book?.bookId, usageVersion, getBookUsage]);
 
-  const read = (chapterUid?: number) => {
+  const read = () => {
     if (!book) return;
     router.push({
       pathname: '/reader/[id]',
-      params: { id: book.bookId, ...(chapterUid ? { chapter: String(chapterUid) } : {}) },
+      params: { id: book.bookId },
     });
   };
 
@@ -345,98 +335,6 @@ export default function BookScreen() {
 
         {book.intro ? <Text style={styles.intro}>{truncate(book.intro, 420)}</Text> : null}
 
-        {tab === 'chapters' ? (
-          chapters.length ? (
-            <View style={styles.chapters}>
-              {chapters.map((chapter, index) => (
-                <Pressable
-                  key={chapter.chapterUid}
-                  onPress={() => read(chapter.chapterUid)}
-                  style={({ pressed }) => [styles.chapterRow, pressed ? styles.pressed : null]}>
-                  <View style={styles.chapterMain}>
-                    <Text
-                      style={[styles.chapterTitle, { paddingLeft: Math.max(0, chapter.level - 1) * 12 }]}
-                      numberOfLines={2}>
-                      {chapter.title}
-                    </Text>
-                    <View
-                      style={[
-                        styles.chapterStatusRow,
-                        { paddingLeft: Math.max(0, chapter.level - 1) * 12 },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.chapterStatus,
-                          (book.imported || downloadedUids.has(chapter.chapterUid))
-                            ? styles.chapterStatusOn
-                            : null,
-                        ]}>
-                        {book.imported || downloadedUids.has(chapter.chapterUid)
-                          ? '已下载'
-                          : '未下载'}
-                      </Text>
-                      <View style={styles.chapterStatusDot} />
-                      <Text
-                        style={[
-                          styles.chapterStatus,
-                          summarizedUids.has(chapter.chapterUid)
-                            ? styles.chapterStatusOn
-                            : null,
-                        ]}>
-                        {summarizedUids.has(chapter.chapterUid) ? '已摘要' : '未摘要'}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text style={styles.chapterMeta}>
-                    {chapter.wordCount ? formatCount(chapter.wordCount) : String(index + 1).padStart(2, '0')}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          ) : (
-            <EmptyMark />
-          )
-        ) : null}
-
-        {tab === 'highlights' ? (
-          highlights.length ? (
-            <View style={styles.notes}>
-              {highlights.map((item) => (
-                <View key={item.bookmarkId} style={styles.note}>
-                  <Text style={styles.quote} selectable>
-                    {item.markText}
-                  </Text>
-                  <Text style={styles.noteMeta}>{item.chapterTitle ?? ''}</Text>
-                </View>
-              ))}
-            </View>
-          ) : (
-            <EmptyMark />
-          )
-        ) : null}
-
-        {tab === 'thoughts' ? (
-          thoughts.length ? (
-            <View style={styles.notes}>
-              {thoughts.map((item) => (
-                <View key={item.reviewId} style={styles.note}>
-                  {item.abstract ? (
-                    <Text style={styles.quote} selectable>
-                      {item.abstract}
-                    </Text>
-                  ) : null}
-                  <Text style={styles.thought} selectable>
-                    {item.content}
-                  </Text>
-                  <Text style={styles.noteMeta}>{item.chapterName ?? ''}</Text>
-                </View>
-              ))}
-            </View>
-          ) : (
-            <EmptyMark />
-          )
-        ) : null}
-
         <View style={styles.versionBlock}>
           <SectionLabel>版本</SectionLabel>
           {[
@@ -612,83 +510,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 21,
-  },
-  chapters: {
-    marginTop: -6,
-  },
-  chapterRow: {
-    minHeight: 46,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
-  },
-  chapterMain: {
-    flex: 1,
-    paddingVertical: 8,
-    gap: 3,
-  },
-  chapterTitle: {
-    color: colors.textSoft,
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  chapterStatusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  chapterStatus: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9,
-  },
-  chapterStatusOn: {
-    color: colors.accentDeep,
-  },
-  chapterStatusDot: {
-    width: 2,
-    height: 2,
-    borderRadius: 1,
-    backgroundColor: colors.line,
-  },
-  chapterMeta: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9.5,
-    fontVariant: ['tabular-nums'],
-  },
-  notes: {
-    gap: 10,
-    marginTop: -6,
-  },
-  note: {
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: radius.card,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
-    gap: 7,
-  },
-  quote: {
-    color: colors.textSoft,
-    fontFamily: fonts.serif,
-    fontSize: 14,
-    lineHeight: 23,
-  },
-  thought: {
-    color: colors.text,
-    fontFamily: fonts.regular,
-    fontSize: 13.5,
-    lineHeight: 21,
-  },
-  noteMeta: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9.5,
   },
   versionBlock: {
     marginTop: 10,
