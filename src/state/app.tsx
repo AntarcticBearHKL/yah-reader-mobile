@@ -1717,6 +1717,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         publishProgress();
 
+        let newSummaryCount = 0;
         const runBatch = async (batch: ChapterBlock[]): Promise<void> => {
           if (!batch.length || aiCancelRef.current) return;
           try {
@@ -1751,6 +1752,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`,
                 summary
               );
+              newSummaryCount += 1;
               doneBlocks += 1;
             }
             if (missingDrafts.length === batch.length) {
@@ -1785,7 +1787,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const existingChapter = regenerate
             ? null
             : await dbGet<ChapterSummary>(`cs:${bookId}:${chapter.chapterUid}`);
-          if (regenerate || !existingChapter?.overview || missing.length > 0) {
+          if (regenerate || !existingChapter?.overview || newSummaryCount > 0) {
             const summaries: BlockSummaryDraft[] = [];
             for (const block of targets) {
               if (!block.blockId) continue;

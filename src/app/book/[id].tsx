@@ -7,6 +7,7 @@ import {
 } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,10 +16,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AiSummarySheet } from '@/components/AiSummarySheet';
 import { Cover } from '@/components/Cover';
 import { EmptyMark, IconButton, SectionLabel } from '@/components/ui';
 import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
+import { dbSet } from '@/lib/db';
 import { formatCount, formatRating, truncate } from '@/lib/format';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import {
@@ -62,12 +63,13 @@ export default function BookScreen() {
     preloadBook,
     cancelPreload,
     aiSummary,
+    startAiSummary,
+    cancelAiSummary,
+    settings,
     getBookUsage,
     usageVersion,
   } = useApp();
   const [tab, setTab] = useState<DetailTab>(initialTab === 'highlights' ? 'highlights' : 'chapters');
-  const [aiOpen, setAiOpen] = useState(false);
-  const [wholeAi, setWholeAi] = useState(false);
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
   const [bookUsage, setBookUsage] = useState<BookUsage>({
@@ -187,6 +189,7 @@ export default function BookScreen() {
   const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
   const summaryComplete =
     chapters.length > 0 && summarizedUids.size >= chapters.length;
+  const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
   const toggleDownload = () => {
     if (downloadComplete) return;
     if (preloading) {
@@ -194,6 +197,53 @@ export default function BookScreen() {
       return;
     }
     void preloadBook(book.bookId);
+  };
+  const showSummaryProgress = () => {
+    Alert.alert(
+      '正在总结',
+      `${aiSummary.doneChapters}/${aiSummary.totalChapters} 章 · ${aiSummary.doneBlocks}/${aiSummary.totalBlocks || '—'} 段`,
+      [
+        { text: '查看', onPress: () => read() },
+        { text: '取消总结', style: 'destructive', onPress: cancelAiSummary },
+        { text: '关闭', style: 'cancel' },
+      ]
+    );
+  };
+  const startWholeSummary = async () => {
+    if (aiSummary.running) {
+      Alert.alert('正在总结另一本书', '等这一本完成后再开始。');
+      return;
+    }
+    if (!chapters.length) {
+      Alert.alert('无法总结', '这本书还没有目录。');
+      return;
+    }
+    if (!settings.llm.hasApiKey) {
+      Alert.alert('还没有配置模型', '先在「我的 → 模型」填写 API Key。');
+      return;
+    }
+    if (!book.imported) {
+      const missing = chapters.filter(
+        (chapter) => !downloadedUids.has(chapter.chapterUid)
+      ).length;
+      if (missing > 0) {
+        Alert.alert(
+          '还没有下载完',
+          `还有 ${missing} 章未下载。请先点「下载」，下载完成后再开始摘要。`
+        );
+        return;
+      }
+    }
+    const first = chapters[0];
+    const last = chapters[chapters.length - 1];
+    await dbSet(`ai:${book.bookId}`, {
+      enabled: true,
+      startChapterUid: first.chapterUid,
+      endChapterUid: last.chapterUid,
+      updatedAt: Date.now(),
+    });
+    void startAiSummary(book.bookId, first.chapterUid, chapters.length, 0, false);
+    read();
   };
 
   return (
@@ -258,13 +308,21 @@ export default function BookScreen() {
             </Pressable>
           ) : null}
           <Pressable
+            disabled={summaryComplete}
             onPress={() => {
-              setWholeAi(true);
-              setAiOpen(true);
+              if (summaryRunning) {
+                showSummaryProgress();
+                return;
+              }
+              void startWholeSummary();
             }}
-            style={({ pressed }) => [styles.bookAction, pressed ? styles.pressed : null]}>
+            style={({ pressed }) => [
+              styles.bookAction,
+              summaryComplete ? styles.bookActionDone : null,
+              pressed ? styles.pressed : null,
+            ]}>
             <Text style={styles.bookActionText}>
-              {summaryComplete ? '摘要完' : '摘要'}
+              {summaryComplete ? '摘要完' : summaryRunning ? '摘要中' : '摘要'}
             </Text>
           </Pressable>
         </View>
@@ -283,7 +341,6 @@ export default function BookScreen() {
               hint={`${bookUsage.chat.calls} 次 · ${formatCount(usageTokens(bookUsage.chat))} tokens`}
             />
           </View>
-          <Text style={styles.costHint}>按 DeepSeek 官方 deepseek-flash 峰谷价估算 · 从本版起统计</Text>
         </View>
 
         {book.intro ? <Text style={styles.intro}>{truncate(book.intro, 420)}</Text> : null}
@@ -409,20 +466,6 @@ export default function BookScreen() {
           <Text style={styles.readText}>阅读</Text>
         </Pressable>
       </View>
-
-      <AiSummarySheet
-        visible={aiOpen}
-        onClose={() => setAiOpen(false)}
-        bookId={book.bookId}
-        chapters={chapters}
-        currentChapterUid={progress?.chapterUid ?? chapters[0]?.chapterUid}
-        wholeBook={wholeAi}
-        imported={book.imported}
-        onStarted={() => {
-          setAiOpen(false);
-          router.push({ pathname: '/reader/[id]', params: { id: book.bookId } });
-        }}
-      />
     </View>
   );
 }
@@ -563,12 +606,6 @@ const styles = StyleSheet.create({
   costBlock: {
     gap: 8,
     marginTop: -6,
-  },
-  costHint: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9,
-    lineHeight: 14,
   },
   intro: {
     color: colors.textSoft,
