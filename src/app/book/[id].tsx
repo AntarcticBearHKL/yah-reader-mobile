@@ -184,13 +184,7 @@ export default function BookScreen() {
   const downloadDone = preloading
     ? bookPreload?.done ?? downloadedChapters
     : Math.max(downloadedChapters, bookPreload?.done ?? 0);
-  const downloadPercent = downloadTotal
-    ? Math.min(100, Math.round((downloadDone / downloadTotal) * 100))
-    : 0;
   const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
-  const summaryCoverage = chapters.length
-    ? Math.round((summarizedUids.size / chapters.length) * 100)
-    : 0;
   const summaryComplete =
     chapters.length > 0 && summarizedUids.size >= chapters.length;
   const toggleDownload = () => {
@@ -258,12 +252,6 @@ export default function BookScreen() {
                 downloadComplete ? styles.bookActionDone : null,
                 pressed ? styles.pressed : null,
               ]}>
-              <View
-                style={[
-                  styles.bookActionFill,
-                  { width: `${downloadPercent}%` },
-                ]}
-              />
               <Text style={styles.bookActionText}>
                 {downloadComplete ? '下载完' : '下载'}
               </Text>
@@ -275,12 +263,6 @@ export default function BookScreen() {
               setAiOpen(true);
             }}
             style={({ pressed }) => [styles.bookAction, pressed ? styles.pressed : null]}>
-            <View
-              style={[
-                styles.bookActionFill,
-                { width: `${summaryCoverage}%` },
-              ]}
-            />
             <Text style={styles.bookActionText}>
               {summaryComplete ? '摘要完' : '摘要'}
             </Text>
@@ -301,10 +283,6 @@ export default function BookScreen() {
               hint={`${bookUsage.chat.calls} 次 · ${formatCount(usageTokens(bookUsage.chat))} tokens`}
             />
           </View>
-          <Text style={styles.coverageText}>
-            摘要覆盖 {summarizedUids.size}/{chapters.length} 章 · {summaryCoverage}%
-            （短章节计入已摘要）
-          </Text>
           <Text style={styles.costHint}>按 DeepSeek 官方 deepseek-flash 峰谷价估算 · 从本版起统计</Text>
         </View>
 
@@ -577,17 +555,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.accentLine,
     backgroundColor: colors.panel,
-    overflow: 'hidden',
-    position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  bookActionFill: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    backgroundColor: colors.selected,
   },
   bookActionText: {
     color: colors.accentDeep,
@@ -606,12 +575,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 9,
     lineHeight: 14,
-  },
-  coverageText: {
-    color: colors.textSoft,
-    fontFamily: fonts.regular,
-    fontSize: 10.5,
-    lineHeight: 15,
   },
   intro: {
     color: colors.textSoft,
