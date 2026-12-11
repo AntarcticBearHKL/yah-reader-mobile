@@ -1,11 +1,11 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowLeft,
   BookOpen,
   FileText,
   RefreshCw,
 } from 'lucide-react-native';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -21,6 +21,7 @@ import { EmptyMark, IconButton, SectionLabel } from '@/components/ui';
 import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
 import { dbSet } from '@/lib/db';
 import { formatCount, formatRating, truncate } from '@/lib/format';
+import { latestReadingSpot, type ReadingSpot } from '@/lib/readingSpot';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import {
   EMPTY_USAGE,
@@ -69,6 +70,7 @@ export default function BookScreen() {
   } = useApp();
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
+  const [readingSpot, setReadingSpot] = useState<ReadingSpot | null>(null);
   const [bookUsage, setBookUsage] = useState<BookUsage>({
     summary: EMPTY_USAGE,
     chat: EMPTY_USAGE,
@@ -85,7 +87,49 @@ export default function BookScreen() {
     [detail, id]
   );
   const progress = detail?.book.bookId === id ? detail.progress : undefined;
-  const value = Math.max(0, Math.min(100, progress?.progress ?? book?.progress ?? 0));
+  const displaySpot: ReadingSpot | null =
+    readingSpot ??
+    (progress?.chapterTitle
+      ? {
+          chapterUid: progress.chapterUid ?? 0,
+          chapterTitle: progress.chapterTitle,
+          sentence: progress.summary ?? '',
+        }
+      : null);
+  const spotChapterIndex =
+    displaySpot && chapters.length
+      ? chapters.findIndex(
+          (chapter) => chapter.chapterUid === displaySpot.chapterUid
+        )
+      : -1;
+  const spotProgress =
+    spotChapterIndex >= 0 && chapters.length
+      ? Math.round(((spotChapterIndex + 1) / chapters.length) * 100)
+      : 0;
+  const value = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.max(progress?.progress ?? 0, book?.progress ?? 0, spotProgress)
+    )
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!book || !chapters.length) {
+        setReadingSpot(null);
+        return;
+      }
+      let alive = true;
+      void latestReadingSpot(book.bookId, chapters).then((spot) => {
+        if (alive) setReadingSpot(spot);
+      });
+      return () => {
+        alive = false;
+      };
+    }, [book?.bookId, chapters])
+  );
+
   const chapterWordCounts = chapters
     .map((chapter) => chapter.wordCount ?? 0)
     .filter((count) => count > 0);
@@ -280,10 +324,25 @@ export default function BookScreen() {
           <View style={styles.progressTrack}>
             <View style={[styles.progressFill, { width: `${value}%` }]} />
           </View>
-          <Text style={styles.progressChapter} numberOfLines={1}>
-            {progress?.chapterTitle ?? ''}
-          </Text>
         </View>
+
+        {displaySpot ? (
+          <View style={styles.readingSpot}>
+            <Text style={styles.readingSpotKicker}>读到</Text>
+            <View style={styles.readingSpotBody}>
+              {displaySpot.chapterTitle ? (
+                <Text style={styles.readingSpotChapter} numberOfLines={1}>
+                  {displaySpot.chapterTitle}
+                </Text>
+              ) : null}
+              {displaySpot.sentence ? (
+                <Text style={styles.readingSpotSentence} numberOfLines={2}>
+                  {`“${displaySpot.sentence}”`}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
 
         <View style={styles.dataGrid}>
           <DataCell label="章节" value={`${chapters.length}`} hint={contentChapterCount !== chapters.length ? `正文 ${contentChapterCount}` : undefined} />
@@ -467,11 +526,40 @@ const styles = StyleSheet.create({
     height: '100%',
     backgroundColor: colors.accent,
   },
-  progressChapter: {
-    maxWidth: '38%',
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 10,
+  readingSpot: {
+    marginTop: -6,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: radius.card,
+    backgroundColor: colors.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+  },
+  readingSpotKicker: {
+    marginTop: 2,
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+    fontSize: 9,
+    letterSpacing: 1.6,
+  },
+  readingSpotBody: {
+    flex: 1,
+    gap: 4,
+  },
+  readingSpotChapter: {
+    color: colors.text,
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  readingSpotSentence: {
+    color: colors.dim,
+    fontFamily: fonts.serif,
+    fontSize: 13,
+    lineHeight: 21,
   },
   dataGrid: {
     flexDirection: 'row',

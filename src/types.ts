@@ -70,6 +70,7 @@ export interface ChapterBlock {
   type: 'p' | 'h1' | 'h2' | 'h3' | 'img';
   text?: string;
   src?: string;
+  hidden?: boolean;
   blockId?: string;
   blockIndex?: number;
   blockHash?: string;

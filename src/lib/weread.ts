@@ -597,6 +597,18 @@ export class WereadClient {
     return str(payload?.apikey);
   }
 
+  async cookieHeader(): Promise<string | undefined> {
+    try {
+      const cookies = await this.handle().cookies();
+      const entries = Object.entries(cookies)
+        .filter(([key, value]) => key && value)
+        .map(([key, value]) => `${key}=${value}`);
+      return entries.length ? entries.join('; ') : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async fetchProfile(): Promise<{ vid?: string; nickname?: string; avatar?: string }> {
     const bridge = this.handle();
     const vid = (await bridge.cookie('wr_vid'))?.replace(/^"|"$/g, '');

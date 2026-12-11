@@ -119,7 +119,10 @@ export function parseChapterBlocks(html: string): ChapterBlock[] {
     .replace(/<nav[\s\S]*?<\/nav>/gi, '')
     .replace(
       /<h([1-3])[^>]*>([\s\S]*?)<\/h\1>/gi,
-      (_, level: string, inner: string) => `\n\n[[H${level}:${inner}]]\n\n`
+      (_, level: string, inner: string) =>
+        /<img\b/i.test(inner)
+          ? `\n\n${inner}\n\n`
+          : `\n\n[[H${level}:${inner}]]\n\n`
     )
     .replace(/<img\b[^>]*>/gi, (tag: string) => {
       const src =

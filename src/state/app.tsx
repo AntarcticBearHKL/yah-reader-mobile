@@ -28,6 +28,7 @@ import { startLoginKeepAlive, stopLoginKeepAlive } from '@/lib/keepAlive';
 import { isReading } from '@/lib/format';
 import { AgentRunner } from '@/lib/agent';
 import { downloadedChapterUids } from '@/lib/chapterCache';
+import { cacheChapterImages } from '@/lib/imageCache';
 import { isSummaryTarget, segmentChapter } from '@/lib/segment';
 import {
   summarizeBlocksWithLlm,
@@ -1515,12 +1516,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (existing) return existing;
       const work = (async () => {
         const cached = await dbGet<ChapterContent>(key);
-        if (cached?.blocks?.length) {
-          return { ...cached, blocks: segmentChapter(cached.blocks) };
+        const source =
+          cached?.blocks?.length
+            ? cached
+            : await weread.getChapter(bookId, chapterUid, readerLink);
+        const hasRemoteImages = source.blocks.some(
+          (block) => block.type === 'img' && /^https?:\/\//i.test(block.src ?? '')
+        );
+        const cookie = hasRemoteImages ? await weread.cookieHeader() : undefined;
+        const images = await cacheChapterImages(source.blocks, cookie);
+        const segmented = { ...source, blocks: segmentChapter(images.blocks) };
+        if (segmented.blocks.length) {
+          await dbSet(key, segmented);
+          if (images.complete) {
+            await dbSet(`imgs:${bookId}:${chapterUid}`, {
+              done: true,
+              updatedAt: Date.now(),
+            });
+          } else {
+            await dbDelete(`imgs:${bookId}:${chapterUid}`);
+          }
         }
-        const content = await weread.getChapter(bookId, chapterUid, readerLink);
-        const segmented = { ...content, blocks: segmentChapter(content.blocks) };
-        if (segmented.blocks.length) await dbSet(key, segmented);
         return segmented;
       })();
       chapterPromisesRef.current.set(key, work);

@@ -39,6 +39,9 @@ export function segmentChapter(blocks: ChapterBlock[]): ChapterBlock[] {
     if (block.type === 'img' ? !src : !text) continue;
 
     const index = result.length;
+    const junk =
+      block.type === 'p' &&
+      (/^\[\[[A-Z0-9]+:/.test(text ?? '') || /^\]\]+$/.test(text ?? ''));
     const normalized: ChapterBlock = {
       ...block,
       text,
@@ -47,6 +50,7 @@ export function segmentChapter(blocks: ChapterBlock[]): ChapterBlock[] {
       blockId: `b${String(index).padStart(4, '0')}`,
       blockHash: blockHashOf({ ...block, text, src }),
       charOffset,
+      ...(junk ? { hidden: true } : {}),
     };
     result.push(normalized);
     charOffset += (text?.length ?? 0) + 2;
@@ -63,7 +67,7 @@ export function segmentChapter(blocks: ChapterBlock[]): ChapterBlock[] {
 export const SUMMARY_MIN_CHARS = 60;
 
 export function isSummaryTarget(block: ChapterBlock): boolean {
-  if (block.type !== 'p') return false;
+  if (block.hidden || block.type !== 'p') return false;
   const text = block.text?.replace(/\s+/g, '') ?? '';
   return text.length >= SUMMARY_MIN_CHARS;
 }

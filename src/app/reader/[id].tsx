@@ -40,6 +40,7 @@ import { webReaderUrl } from '@/lib/chapter';
 import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
 import { dbDelete, dbGet, dbSet } from '@/lib/db';
 import { readImportedChapter } from '@/lib/import';
+import { latestReadingSpot } from '@/lib/readingSpot';
 import { isSummaryTarget, segmentChapter } from '@/lib/segment';
 import {
   colors,
@@ -198,14 +199,27 @@ export default function ReaderScreen() {
   }, [detail?.book.bookId, id, loadBook]);
 
   useEffect(() => {
-    if (uid !== undefined || !chapters.length) return;
+    if (uid !== undefined || !chapters.length || !bookDetail) return;
     const fromParam = Number(chapterParam);
-    const target =
-      chapters.some((item) => item.chapterUid === fromParam)
-        ? fromParam
-        : (bookDetail?.progress?.chapterUid ?? chapters[0]?.chapterUid);
-    if (target) setUid(target);
-  }, [bookDetail?.progress?.chapterUid, chapterParam, chapters, uid]);
+    if (chapters.some((item) => item.chapterUid === fromParam)) {
+      setUid(fromParam);
+      return;
+    }
+    let alive = true;
+    void latestReadingSpot(bookDetail.book.bookId, chapters).then((spot) => {
+      if (!alive) return;
+      const local =
+        spot && chapters.some((item) => item.chapterUid === spot.chapterUid)
+          ? spot.chapterUid
+          : undefined;
+      const target =
+        local ?? bookDetail.progress?.chapterUid ?? chapters[0]?.chapterUid;
+      if (target) setUid(target);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [bookDetail, chapterParam, chapters, uid]);
 
   useEffect(() => {
     if (!chapterParam || !chapters.length) return;
@@ -919,7 +933,7 @@ export default function ReaderScreen() {
               tryRestorePosition();
             }}>
             {blocks.map((block, blockIndex) => {
-              if (blockIndex === skipHeadingIndex) return null;
+              if (blockIndex === skipHeadingIndex || block.hidden) return null;
               if (block.type === 'img') {
                 return block.src ? (
                   <Image

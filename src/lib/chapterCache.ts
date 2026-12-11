@@ -14,8 +14,18 @@ function uidsFromKeys(prefix: string, keys: string[]): Set<number> {
 }
 
 export async function downloadedChapterUids(bookId: string): Promise<Set<number>> {
-  const prefix = `chapter:${bookId}:`;
-  return uidsFromKeys(prefix, await dbKeys(prefix));
+  const chapterPrefix = `chapter:${bookId}:`;
+  const imagePrefix = `imgs:${bookId}:`;
+  const [chapterKeys, imageKeys] = await Promise.all([
+    dbKeys(chapterPrefix),
+    dbKeys(imagePrefix),
+  ]);
+  const imagesReady = uidsFromKeys(imagePrefix, imageKeys);
+  const result = new Set<number>();
+  for (const uid of uidsFromKeys(chapterPrefix, chapterKeys)) {
+    if (imagesReady.has(uid)) result.add(uid);
+  }
+  return result;
 }
 
 /**
