@@ -1,4 +1,9 @@
-import type { ChapterContent } from '@/types';
+import type {
+  BlockSummary,
+  ChapterBlock,
+  ChapterContent,
+  ChapterSummary,
+} from '@/types';
 import { dbGet, dbKeys, dbSet } from './db';
 import { isSummaryTarget, SUMMARY_MIN_CHARS } from './segment';
 
@@ -26,6 +31,37 @@ export async function downloadedChapterUids(bookId: string): Promise<Set<number>
     if (imagesReady.has(uid)) result.add(uid);
   }
   return result;
+}
+
+export async function readChapterSummaries(
+  bookId: string,
+  chapterUid: number,
+  blocks: ChapterBlock[]
+): Promise<{
+  chapterSummary: ChapterSummary | null;
+  blockSummaries: Record<string, BlockSummary>;
+}> {
+  const targets = blocks.filter(
+    (block) => isSummaryTarget(block) && block.blockId
+  );
+  const [chapterSummary, entries] = await Promise.all([
+    dbGet<ChapterSummary>(`cs:${bookId}:${chapterUid}`),
+    Promise.all(
+      targets.map(async (block) => {
+        const summary = await dbGet<BlockSummary>(
+          `bs:${bookId}:${chapterUid}:${block.blockId}`
+        );
+        return summary && summary.blockHash === block.blockHash
+          ? ([block.blockId as string, summary] as const)
+          : null;
+      })
+    ),
+  ]);
+  const blockSummaries: Record<string, BlockSummary> = {};
+  for (const entry of entries) {
+    if (entry) blockSummaries[entry[0]] = entry[1];
+  }
+  return { chapterSummary, blockSummaries };
 }
 
 /**

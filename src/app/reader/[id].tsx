@@ -37,7 +37,7 @@ import { JustifiedParagraph } from '@/components/JustifiedParagraph';
 import { Cover } from '@/components/Cover';
 import { IconButton, SheetModal } from '@/components/ui';
 import { webReaderUrl } from '@/lib/chapter';
-import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
+import { downloadedChapterUids, readChapterSummaries, summarizedChapterUids } from '@/lib/chapterCache';
 import { dbDelete, dbGet, dbSet } from '@/lib/db';
 import { readImportedChapter } from '@/lib/import';
 import { latestReadingSpot } from '@/lib/readingSpot';
@@ -121,6 +121,7 @@ export default function ReaderScreen() {
   const [waitingLogin, setWaitingLogin] = useState(false);
   const [dockHidden, setDockHidden] = useState(false);
   const [aiMode, setAiMode] = useState(false);
+  const [aiBootReady, setAiBootReady] = useState(false);
   const [aiSheetOpen, setAiSheetOpen] = useState(false);
   const [aiWholeBook, setAiWholeBook] = useState(false);
   const [aiRange, setAiRange] = useState<{ start?: number; end?: number }>({});
@@ -134,6 +135,7 @@ export default function ReaderScreen() {
   const scrollRef = useRef<any>(null);
   const tocListRef = useRef<FlatList<Chapter>>(null);
   const blurTarget = useRef<ViewInstance>(null);
+  const aiModeRef = useRef(false);
   const pendingScroll = useRef<'start' | 'end'>('start');
   const requestedPosition = useRef<'start' | 'end'>('start');
   const restoreSavedRef = useRef(true);
@@ -247,10 +249,21 @@ export default function ReaderScreen() {
   useEffect(() => {
     if (!id) return;
     let alive = true;
+    setAiBootReady(false);
+    aiModeRef.current = false;
+    setAiMode(false);
+    setAiRange({});
+    setChapterSummary(null);
+    setBlockSummaries({});
     void dbGet<AiBookState>(`ai:${id}`).then((state) => {
-      if (!alive || !state?.enabled) return;
-      setAiMode(true);
-      setAiRange({ start: state.startChapterUid, end: state.endChapterUid });
+      if (!alive) return;
+      const enabled = Boolean(state?.enabled);
+      aiModeRef.current = enabled;
+      setAiMode(enabled);
+      if (enabled && state) {
+        setAiRange({ start: state.startChapterUid, end: state.endChapterUid });
+      }
+      setAiBootReady(true);
     });
     return () => {
       alive = false;
@@ -460,6 +473,7 @@ export default function ReaderScreen() {
 
   const exitAiMode = () => {
     setAiMode(false);
+    aiModeRef.current = false;
     setExpandedBlocks(new Set());
     if (aiSummary.running && aiSummary.bookId === book?.bookId) cancelAiSummary();
     if (book?.bookId) {
@@ -594,10 +608,26 @@ export default function ReaderScreen() {
       ).catch(() => null);
       if (saved) restoreTarget.current = { ...saved, chapterUid: target };
     }
+    const applyChapter = async (data: ChapterContent) => {
+      if (aiModeRef.current) {
+        const summaries = await readChapterSummaries(
+          book.bookId,
+          data.chapterUid,
+          data.blocks
+        );
+        setChapterSummary(summaries.chapterSummary);
+        setBlockSummaries(summaries.blockSummaries);
+      } else {
+        setChapterSummary(null);
+        setBlockSummaries({});
+      }
+      setContent(data);
+    };
+
     const cached = cache.current.get(target);
     if (cached) {
       resetReadingMetrics();
-      setContent(cached);
+      await applyChapter(cached);
       setLoading(false);
       updateReadingProgress(book.bookId, target);
       if (!restoreSaved || !restoreTarget.current) {
@@ -613,7 +643,7 @@ export default function ReaderScreen() {
       const data = await getChapter(book.bookId, target, book.readerLink);
       if (!data.blocks.length) throw new Error('empty chapter');
       cache.current.set(target, data);
-      setContent(data);
+      await applyChapter(data);
       updateReadingProgress(book.bookId, target);
       if (!restoreSaved || !restoreTarget.current) {
         saveChapterAnchor(book.bookId, target, data.blocks, position);
@@ -634,7 +664,7 @@ export default function ReaderScreen() {
         );
         const data: ChapterContent = { bookId: book.bookId, chapterUid: target, blocks };
         cache.current.set(target, data);
-        setContent(data);
+        await applyChapter(data);
         updateReadingProgress(book.bookId, target);
         if (!restoreSaved || !restoreTarget.current) {
           saveChapterAnchor(book.bookId, target, data.blocks, position);
@@ -680,12 +710,12 @@ export default function ReaderScreen() {
   };
 
   useEffect(() => {
-    if (uid === undefined) return;
+    if (uid === undefined || !aiBootReady) return;
     const position = requestedPosition.current;
     requestedPosition.current = 'start';
     void load(uid, position);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid]);
+  }, [uid, aiBootReady]);
 
   useEffect(() => {
     if (!content) return;
@@ -751,30 +781,14 @@ export default function ReaderScreen() {
       return;
     }
     let alive = true;
-    const chapterUid = content.chapterUid;
-    const targets = content.blocks.filter(
-      (block) => isSummaryTarget(block) && block.blockId
-    );
-    void Promise.all([
-      dbGet<ChapterSummary>(`cs:${book.bookId}:${chapterUid}`),
-      Promise.all(
-        targets.map(async (block) => {
-          const summary = await dbGet<BlockSummary>(
-            `bs:${book.bookId}:${chapterUid}:${block.blockId}`
-          );
-          return summary && summary.blockHash === block.blockHash
-            ? ([block.blockId as string, summary] as const)
-            : null;
-        })
-      ),
-    ]).then(([chapter, entries]) => {
+    void readChapterSummaries(
+      book.bookId,
+      content.chapterUid,
+      content.blocks
+    ).then((summaries) => {
       if (!alive) return;
-      const map: Record<string, BlockSummary> = {};
-      for (const entry of entries) {
-        if (entry) map[entry[0]] = entry[1];
-      }
-      setChapterSummary(chapter);
-      setBlockSummaries(map);
+      setChapterSummary(summaries.chapterSummary);
+      setBlockSummaries(summaries.blockSummaries);
     });
     return () => {
       alive = false;
@@ -1412,6 +1426,7 @@ export default function ReaderScreen() {
         imported={book.imported}
         onStarted={(range) => {
           setAiMode(true);
+          aiModeRef.current = true;
           setAiRange(range);
         }}
         onExitMode={() => {
