@@ -138,7 +138,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'web_search',
     label: '联网搜索',
     description:
-      '用 DuckDuckGo 免费网页搜索互联网，返回标题、链接和摘要。适合查作者背景、概念解释、书评和外部资料；不要用它替代书里的原文。',
+      '用 DuckDuckGo 免费网页搜索互联网（不可达时自动切到 Bing RSS），返回标题、链接和摘要。适合查作者背景、概念解释、书评和外部资料；不要用它替代书里的原文。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
