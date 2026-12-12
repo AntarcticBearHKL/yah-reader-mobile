@@ -1175,7 +1175,13 @@ export default function ReaderScreen() {
         )}
       </ScrollView>
       </BlurTargetView>
-      <TopBlur target={blurTarget} color={palette.paper} dark={settings.reader.theme === 'night'} />
+      <TopBlur
+        target={blurTarget}
+        color={palette.paper}
+        dark={settings.reader.theme === 'night'}
+        blurExtra={18}
+        fade={52}
+      />
       {aiSummary.running && aiSummary.bookId === book.bookId ? (
         <View style={[styles.summaryProgress, { top: insets.top }]}>
           <View

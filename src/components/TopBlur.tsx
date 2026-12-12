@@ -23,22 +23,31 @@ export function TopBlur({
   target,
   color,
   dark = false,
-  fade = 26,
+  fade = 34,
+  blurExtra = 0,
 }: {
   target: RefObject<ViewInstance | null>;
   color: string;
   dark?: boolean;
   fade?: number;
+  blurExtra?: number;
 }) {
   const insets = useSafeAreaInsets();
   const statusHeight = Math.max(insets.top, 0);
-  const total = statusHeight + fade;
-  const share = total > 0 ? statusHeight / total : 0;
+  const blurHeight = statusHeight + Math.max(0, blurExtra);
+  const total = blurHeight + fade;
+  const statusShare = total > 0 ? statusHeight / total : 0;
+  const blurShare = total > 0 ? blurHeight / total : 0;
   const [blurReady, setBlurReady] = useState(false);
 
   useEffect(() => {
     if (target.current) setBlurReady(true);
   }, [target]);
+
+  const top = tintColor(color, dark ? 0.38 : 0.42);
+  const underStatus = tintColor(color, dark ? 0.24 : 0.3);
+  const underBlur = tintColor(color, dark ? 0.2 : 0.26);
+  const clear = tintColor(color, 0);
 
   return (
     <View pointerEvents="none" style={[styles.wrap, { height: total }]}>
@@ -46,21 +55,25 @@ export function TopBlur({
         <BlurView
           blurTarget={target}
           tint={dark ? 'dark' : 'light'}
-          intensity={dark ? 50 : 68}
-          blurReductionFactor={1.6}
+          intensity={dark ? 58 : 82}
+          blurReductionFactor={1.2}
           blurMethod="dimezisBlurViewSdk31Plus"
-          style={{ height: statusHeight, width: '100%' }}
+          style={{ height: blurHeight, width: '100%' }}
         />
       ) : null}
-      <LinearGradient
-        colors={[
-          tintColor(color, dark ? 0.42 : 0.5),
-          tintColor(color, dark ? 0.26 : 0.32),
-          tintColor(color, 0),
-        ]}
-        locations={[0, share, 1]}
-        style={StyleSheet.absoluteFill}
-      />
+      {blurExtra > 0 ? (
+        <LinearGradient
+          colors={[top, underStatus, underBlur, clear]}
+          locations={[0, statusShare, blurShare, 1]}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : (
+        <LinearGradient
+          colors={[top, underStatus, clear]}
+          locations={[0, statusShare, 1]}
+          style={StyleSheet.absoluteFill}
+        />
+      )}
     </View>
   );
 }
