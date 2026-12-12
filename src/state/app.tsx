@@ -2220,24 +2220,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const bookId = agentRef.current.bookId ?? agentBookIdRef.current;
       if (!bookId || agentRef.current.running) return;
       const clean = question.trim() || '给我一张共读卡。';
-      const detail = await loadBook(bookId);
-      if (!detail) {
-        const failed: AgentMessage = {
-          id: `${Date.now()}-error`,
-          role: 'assistant',
-          content: '这本书暂时读不到。',
-          createdAt: Date.now(),
-          pending: false,
-          error: true,
-        };
-        setAgent((previous) => ({
-          ...previous,
-          running: false,
-          phase: 'error',
-          messages: mergeMessage(previous.messages, failed),
-        }));
-        return;
-      }
       const now = Date.now();
       const userMessage: AgentMessage = {
         id: `${now}-user`,
@@ -2264,14 +2246,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
           messages.map((message) => ({ ...message, debug: undefined }))
         );
       };
+      // Show the question and the pending reply before loading book detail or
+      // calling the model. Opening a book from the shelf can take a while.
       setAgent({
         running: true,
         phase: 'syncing',
         bookId,
-        bookTitle: detail.book.title,
+        bookTitle: agentRef.current.bookTitle,
         messages: baseMessages,
       });
       persistMessages(baseMessages);
+
+      const cachedDetail =
+        detailRef.current?.book.bookId === bookId ? detailRef.current : null;
+      const detail = cachedDetail ?? (await loadBook(bookId));
+      if (!detail) {
+        const failed: AgentMessage = {
+          ...assistant,
+          content: '这本书暂时读不到。',
+          pending: false,
+          error: true,
+        };
+        setAgent((previous) => {
+          const messages = mergeMessage(previous.messages, failed);
+          persistMessages(messages);
+          return { ...previous, running: false, phase: 'error', messages };
+        });
+        return;
+      }
+      setAgent((previous) => ({
+        ...previous,
+        bookTitle: detail.book.title,
+      }));
 
       const onUpdate = (message: AgentMessage) => {
         setAgent((previous) => {
