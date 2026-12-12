@@ -41,6 +41,7 @@ import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache
 import { dbDelete, dbGet, dbSet } from '@/lib/db';
 import { readImportedChapter } from '@/lib/import';
 import { latestReadingSpot } from '@/lib/readingSpot';
+import { notifyReadingSpotChanged } from '@/lib/readingSpotEvents';
 import { isSummaryTarget, segmentChapter } from '@/lib/segment';
 import {
   colors,
@@ -289,17 +290,28 @@ export default function ReaderScreen() {
     const position = currentPosition.current;
     if (!position) return;
     const key = `position:${position.bookId}:${position.chapterUid}`;
+    const updatedAt = Date.now();
+    const writes: Promise<void>[] = [];
     if (position.blockIndex < 0) {
-      void dbDelete(key);
-      return;
+      writes.push(dbDelete(key));
+    } else {
+      writes.push(
+        dbSet(key, {
+          blockIndex: position.blockIndex,
+          lineIndex: position.lineIndex,
+          lineCount: position.lineCount,
+          charOffset: position.charOffset,
+          updatedAt,
+        } satisfies SavedPosition)
+      );
     }
-    void dbSet(key, {
-      blockIndex: position.blockIndex,
-      lineIndex: position.lineIndex,
-      lineCount: position.lineCount,
-      charOffset: position.charOffset,
-      updatedAt: Date.now(),
-    } satisfies SavedPosition);
+    writes.push(
+      dbSet(`lastpos:${position.bookId}`, {
+        chapterUid: position.chapterUid,
+        updatedAt,
+      })
+    );
+    void Promise.all(writes).then(() => notifyReadingSpotChanged());
   }, []);
 
   const schedulePositionSave = useCallback(() => {
@@ -307,7 +319,7 @@ export default function ReaderScreen() {
     positionSaveTimer.current = setTimeout(() => {
       positionSaveTimer.current = null;
       persistPositionNow();
-    }, 900);
+    }, 250);
   }, [persistPositionNow]);
 
   const resetReadingMetrics = () => {
@@ -537,6 +549,37 @@ export default function ReaderScreen() {
     []
   );
 
+  const saveChapterAnchor = (
+    bookId: string,
+    chapterUid: number,
+    blocks: ChapterBlock[],
+    position: 'start' | 'end'
+  ) => {
+    let index = 0;
+    if (position === 'end') {
+      for (let cursor = blocks.length - 1; cursor >= 0; cursor -= 1) {
+        if (blocks[cursor].type !== 'img' && blocks[cursor].text) {
+          index = cursor;
+          break;
+        }
+      }
+    } else {
+      const first = blocks.findIndex(
+        (block) => block.type !== 'img' && block.text
+      );
+      if (first >= 0) index = first;
+    }
+    currentPosition.current = {
+      bookId,
+      chapterUid,
+      blockIndex: index,
+      lineIndex: 0,
+      lineCount: 0,
+      charOffset: 0,
+    };
+    persistPositionNow();
+  };
+
   const load = async (target: number, position: 'start' | 'end' = 'start') => {
     const restoreSaved = restoreSavedRef.current;
     restoreSavedRef.current = true;
@@ -557,6 +600,9 @@ export default function ReaderScreen() {
       setContent(cached);
       setLoading(false);
       updateReadingProgress(book.bookId, target);
+      if (!restoreSaved || !restoreTarget.current) {
+        saveChapterAnchor(book.bookId, target, cached.blocks, position);
+      }
       switching.current = false;
       return;
     }
@@ -569,6 +615,9 @@ export default function ReaderScreen() {
       cache.current.set(target, data);
       setContent(data);
       updateReadingProgress(book.bookId, target);
+      if (!restoreSaved || !restoreTarget.current) {
+        saveChapterAnchor(book.bookId, target, data.blocks, position);
+      }
     } catch {
       const chapterIndex = chapters.findIndex((item) => item.chapterUid === target);
       const imported =
@@ -587,6 +636,9 @@ export default function ReaderScreen() {
         cache.current.set(target, data);
         setContent(data);
         updateReadingProgress(book.bookId, target);
+        if (!restoreSaved || !restoreTarget.current) {
+          saveChapterAnchor(book.bookId, target, data.blocks, position);
+        }
       } else {
         setError(true);
       }
@@ -648,6 +700,8 @@ export default function ReaderScreen() {
     let initialTimer: ReturnType<typeof setTimeout> | null = null;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let endTimer: ReturnType<typeof setTimeout> | null = null;
+    let syncTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const fallback = () => {
       if (position === 'end') {
@@ -655,6 +709,11 @@ export default function ReaderScreen() {
       } else {
         scrollRef.current?.scrollTo({ y: 0, animated: false });
       }
+    };
+
+    const syncPosition = () => {
+      capturePosition();
+      persistPositionNow();
     };
 
     if (restorePending.current) {
@@ -673,10 +732,15 @@ export default function ReaderScreen() {
       }
     }
 
+    syncTimer = setTimeout(syncPosition, position === 'end' ? 1000 : 500);
+    retryTimer = setTimeout(syncPosition, 2000);
+
     return () => {
       if (initialTimer) clearTimeout(initialTimer);
       if (fallbackTimer) clearTimeout(fallbackTimer);
       if (endTimer) clearTimeout(endTimer);
+      if (syncTimer) clearTimeout(syncTimer);
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, [content]);
 
@@ -835,6 +899,7 @@ export default function ReaderScreen() {
         showsVerticalScrollIndicator={false}
         onScroll={onScroll}
         scrollEventThrottle={16}
+        onScrollEndDrag={persistPositionNow}
         onMomentumScrollEnd={persistPositionNow}
         onContentSizeChange={(_width, height) => {
           metrics.current.content = height;

@@ -22,6 +22,7 @@ import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache
 import { dbSet } from '@/lib/db';
 import { formatCount, formatRating, truncate } from '@/lib/format';
 import { latestReadingSpot, type ReadingSpot } from '@/lib/readingSpot';
+import { subscribeReadingSpotChanged } from '@/lib/readingSpotEvents';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import {
   EMPTY_USAGE,
@@ -121,11 +122,16 @@ export default function BookScreen() {
         return;
       }
       let alive = true;
-      void latestReadingSpot(book.bookId, chapters).then((spot) => {
-        if (alive) setReadingSpot(spot);
-      });
+      const load = () => {
+        void latestReadingSpot(book.bookId, chapters).then((spot) => {
+          if (alive) setReadingSpot(spot);
+        });
+      };
+      load();
+      const unsubscribe = subscribeReadingSpotChanged(load);
       return () => {
         alive = false;
+        unsubscribe();
       };
     }, [book?.bookId, chapters])
   );

@@ -1,11 +1,16 @@
 import type { Chapter, ChapterContent } from '@/types';
-import { dbGet, dbKeys } from './db';
+import { dbGet, dbKeys, dbSet } from './db';
 
 type SavedPosition = {
   blockIndex: number;
   lineIndex: number;
   lineCount: number;
   charOffset: number;
+  updatedAt: number;
+};
+
+type LastPosition = {
+  chapterUid: number;
   updatedAt: number;
 };
 
@@ -85,10 +90,51 @@ function sentenceFromContent(
   return sentenceAt(text, index === position.blockIndex ? position.charOffset : 0);
 }
 
+async function spotFor(
+  bookId: string,
+  chapters: Chapter[],
+  chapterUid: number,
+  position: SavedPosition
+): Promise<ReadingSpot | null> {
+  const chapterTitle = chapters.find(
+    (chapter) => chapter.chapterUid === chapterUid
+  )?.title;
+  const content = await dbGet<ChapterContent>(`chapter:${bookId}:${chapterUid}`);
+  const sentence = content ? sentenceFromContent(content, position) : '';
+  if (!chapterTitle && !sentence) return null;
+  return {
+    chapterUid,
+    chapterTitle,
+    sentence,
+  };
+}
+
 export async function latestReadingSpot(
   bookId: string,
   chapters: Chapter[]
 ): Promise<ReadingSpot | null> {
+  const last = await dbGet<LastPosition>(`lastpos:${bookId}`);
+  if (last && Number.isFinite(last.chapterUid)) {
+    const position = await dbGet<SavedPosition>(
+      `position:${bookId}:${last.chapterUid}`
+    );
+    if (position && position.blockIndex >= 0) {
+      const spot = await spotFor(bookId, chapters, last.chapterUid, position);
+      if (spot) return spot;
+    } else {
+      const chapterTitle = chapters.find(
+        (chapter) => chapter.chapterUid === last.chapterUid
+      )?.title;
+      if (chapterTitle) {
+        return {
+          chapterUid: last.chapterUid,
+          chapterTitle,
+          sentence: '',
+        };
+      }
+    }
+  }
+
   const prefix = `position:${bookId}:`;
   const keys = await dbKeys(prefix);
   let latest: { chapterUid: number; position: SavedPosition } | null = null;
@@ -104,17 +150,9 @@ export async function latestReadingSpot(
   }
 
   if (!latest) return null;
-  const chapterTitle = chapters.find(
-    (chapter) => chapter.chapterUid === latest.chapterUid
-  )?.title;
-  const content = await dbGet<ChapterContent>(
-    `chapter:${bookId}:${latest.chapterUid}`
-  );
-  const sentence = content ? sentenceFromContent(content, latest.position) : '';
-  if (!chapterTitle && !sentence) return null;
-  return {
+  await dbSet(`lastpos:${bookId}`, {
     chapterUid: latest.chapterUid,
-    chapterTitle,
-    sentence,
-  };
+    updatedAt: latest.position.updatedAt,
+  } satisfies LastPosition);
+  return spotFor(bookId, chapters, latest.chapterUid, latest.position);
 }
