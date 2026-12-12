@@ -7,6 +7,7 @@ import { useApp } from '@/state/app';
 
 const TABS = [
   { name: 'index', label: '书架', icon: 'library-outline', active: 'library' },
+  { name: 'ai', label: 'AI', icon: 'sparkles-outline', active: 'sparkles' },
   { name: 'settings', label: '我的', icon: 'person-outline', active: 'person' },
 ] as const;
 

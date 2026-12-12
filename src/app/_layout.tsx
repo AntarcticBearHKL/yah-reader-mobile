@@ -23,6 +23,7 @@ export default function RootLayout() {
             <Stack.Screen name="book/[id]" />
             <Stack.Screen name="reader/[id]" options={{ animation: 'fade' }} />
             <Stack.Screen name="agent" />
+            <Stack.Screen name="ai-tools" />
             <Stack.Screen name="fonts" />
           </Stack>
           <LoginGate />

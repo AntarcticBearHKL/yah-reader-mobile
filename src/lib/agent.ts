@@ -7,13 +7,19 @@ import type {
   AgentMessage,
   AgentToolCall,
   AppSettings,
+  BlockSummary,
   Book,
   BookDetail,
+  ChapterContent,
+  ChapterSummary,
   ReadingSettings,
 } from '@/types';
+import { dbGet } from './db';
 import { readImportedChapter, searchImportedText } from './import';
 import { chat, type LlmMessage, type LlmResult, type LlmTool } from './llm';
+import { isSummaryTarget, segmentChapter } from './segment';
 import { TOOL_META } from './tools';
+import { searchWeb } from './webSearch';
 import type { WereadClient } from './weread';
 
 export const SYSTEM_PROMPT = `你是 WeRead，一个坐在读者旁边的中文共读搭子。
@@ -21,16 +27,17 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个坐在读者旁边的中文�
 你的工作不是替读者读书，而是帮他看清自己读到了哪里、在意什么、下一步该读什么。
 
 规则：
-1. 只根据给出的书籍资料、目录、读者本人的划线/想法、热门划线、公开书评回答。没有依据时直接说没有看到，不要编造原文。
+1. 只根据给出的书籍资料、目录、正文、读者本人的划线/想法、热门划线、公开书评和工具返回的外部资料回答。没有依据时直接说没有看到，不要编造原文。
 2. 严格区分三种材料：读者的划线/想法（“你”）、热门划线（“很多读者”）、公开书评（“别人”）。不要把热门划线说成读者自己的。
-3. 引用原文时尽量注明章节名；不确定章节就不写章节。
+3. 引用原文时尽量注明章节名；不确定章节就不写章节。引用联网搜索结果时注明来源链接。
 4. 回答要短、具体、有判断。不要写营销文案，不要用“首先/其次/最后”堆结构。
 5. 如果读者问的是“这本书讲什么”，先给一句判断，再给两三条依据；不要复述简介。
 6. 如果读者问“我读到哪了”，给进度、当前章节、剩余章节和一个具体的下一步。
 7. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
 8. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
 9. 需要更多材料时调用工具；不要凭空猜测。最多调用 8 次工具。
-10. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
+10. 可以用 list_shelf_books 分页浏览书架，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
+11. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
 
 const PROMPT_LIMIT = 40_000;
 const MESSAGE_LIMIT = 6_000;
@@ -238,7 +245,7 @@ export class AgentRunner {
     lines.push(this.noteContext(detail, settings.reading));
     lines.push('');
     lines.push(
-      '【正文】如果读者导入过这本书的正文，可以用 search_imported_text / read_imported_chapter 读原文；也可以用 read_book_chapter 读取当前账号有权限的章节。不要编造没有读过的内容。'
+      '【正文】可以用 get_chapters 拿目录，用 read_chapter_segments 逐段查看正文、总结覆盖和图片路径；如果读者导入过这本书的正文，也可以用 search_imported_text / read_imported_chapter 读原文。不要编造没有读过的内容。'
     );
     return lines.join('\n');
   }
@@ -317,6 +324,130 @@ export class AgentRunner {
             notes: book.noteCount,
             finished: book.finishReading,
           }));
+      }
+      case 'list_shelf_books': {
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+        const limit = Math.max(
+          1,
+          Math.min(50, Math.floor(Number(args.limit) || 20))
+        );
+        return {
+          total: shelf.length,
+          offset,
+          limit,
+          books: shelf.slice(offset, offset + limit).map((book) => ({
+            bookId: book.bookId,
+            title: book.title,
+            author: book.author,
+            progress: book.progress,
+            readingTime: book.readingTime,
+            noteCount: book.noteCount,
+            finishReading: book.finishReading,
+            readUpdateTime: book.readUpdateTime,
+          })),
+        };
+      }
+      case 'search_weread_books': {
+        const query = String(args.query ?? '').trim();
+        if (!query) return { error: 'query 不能为空' };
+        const limit = Math.max(1, Math.min(20, Number(args.limit) || 10));
+        const books = await this.weread.searchBooks(query, limit);
+        return {
+          query,
+          count: books.length,
+          books: books.map((book) => ({
+            bookId: book.bookId,
+            title: book.title,
+            author: book.author,
+            rating: book.rating,
+            ratingCount: book.ratingCount,
+            category: book.category,
+            intro: clip(book.intro ?? '', 180),
+            wordCount: book.wordCount,
+            payType: book.payType,
+          })),
+        };
+      }
+      case 'web_search': {
+        const query = String(args.query ?? '').trim();
+        if (!query) return { error: 'query 不能为空' };
+        const limit = Math.max(1, Math.min(10, Number(args.limit) || 6));
+        return await searchWeb(query, limit);
+      }
+      case 'read_chapter_segments': {
+        const chapterUid = Number(args.chapterUid);
+        if (!Number.isFinite(chapterUid)) {
+          return { error: 'chapterUid 必须是数字' };
+        }
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+        const limit = Math.max(
+          1,
+          Math.min(120, Math.floor(Number(args.limit) || 40))
+        );
+        const includeSummaries = args.includeSummaries !== false;
+        const cached = await dbGet<ChapterContent>(
+          `chapter:${targetBookId}:${chapterUid}`
+        );
+        const source =
+          cached?.blocks?.length
+            ? cached
+            : await this.weread.getChapter(
+                targetBookId,
+                chapterUid,
+                targetDetail.book.readerLink
+              );
+        const blocks = segmentChapter(source.blocks).filter(
+          (block) => !block.hidden
+        );
+        const chapterSummary = includeSummaries
+          ? await dbGet<ChapterSummary>(`cs:${targetBookId}:${chapterUid}`)
+          : null;
+        const segments: Array<Record<string, unknown>> = [];
+        for (const block of blocks.slice(offset, offset + limit)) {
+          if (block.type === 'img') {
+            segments.push({
+              index: block.blockIndex,
+              blockId: block.blockId,
+              type: 'img',
+              text: '[图片]',
+              image: block.src,
+            });
+            continue;
+          }
+          let hasSummary = false;
+          let summary: string | undefined;
+          if (includeSummaries && block.blockId && block.blockHash) {
+            const saved = await dbGet<BlockSummary>(
+              `bs:${targetBookId}:${chapterUid}:${block.blockId}`
+            );
+            if (saved && saved.blockHash === block.blockHash && saved.gist) {
+              hasSummary = true;
+              summary = saved.gist;
+            }
+          }
+          segments.push({
+            index: block.blockIndex,
+            blockId: block.blockId,
+            type: block.type,
+            text: block.text,
+            chars: block.text?.length ?? 0,
+            summaryTarget: isSummaryTarget(block),
+            hasSummary,
+            ...(summary ? { summary } : {}),
+          });
+        }
+        return {
+          bookId: targetBookId,
+          chapterUid,
+          title: targetDetail.chapters.find(
+            (chapter) => chapter.chapterUid === chapterUid
+          )?.title,
+          chapterSummary: chapterSummary?.overview ?? null,
+          total: blocks.length,
+          offset,
+          limit,
+          segments,
+        };
       }
       case 'get_reading_stats': {
         const mode = String(args.mode ?? 'monthly');
@@ -453,7 +584,9 @@ export class AgentRunner {
           entry.status = 'done';
           entry.durationMs = Date.now() - toolStarted;
           const serialized = JSON.stringify(output) ?? '';
-          const result = capForDebug(serialized, RESULT_LIMIT);
+          const limit =
+            name === 'read_chapter_segments' ? 24_000 : RESULT_LIMIT;
+          const result = capForDebug(serialized, limit);
           debugCall.result = result.text;
           debugCall.resultChars = serialized.length;
           debugCall.resultTruncated = result.truncated;

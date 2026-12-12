@@ -669,6 +669,18 @@ export class WereadClient {
     return all.filter((item) => item.bookId);
   }
 
+  async searchBooks(keyword: string, limit = 10): Promise<Book[]> {
+    const count = Math.max(1, Math.min(20, Math.floor(limit)));
+    const raw = await this.webGet('/web/search/global', {
+      keyword,
+      maxIdx: 0,
+      count,
+    });
+    return arr(raw?.books)
+      .map((item) => mapBook(rec(item).bookInfo ?? item))
+      .filter((book) => book.bookId);
+  }
+
   async fetchBook(bookId: string, cachedBook?: Book, full = false): Promise<BookDetail> {
     // The reader only needs book + chapters + progress. Bookmarks, thoughts
     // and reviews are for the book detail page; waiting for them made opening

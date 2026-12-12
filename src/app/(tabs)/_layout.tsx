@@ -14,6 +14,7 @@ export default function TabsLayout() {
         },
       }}>
       <Tabs.Screen name="index" options={{ title: '书架' }} />
+      <Tabs.Screen name="ai" options={{ title: 'AI' }} />
       <Tabs.Screen name="reading" options={{ title: '在读' }} />
       <Tabs.Screen name="notes" options={{ title: '笔记' }} />
       <Tabs.Screen name="settings" options={{ title: '我的' }} />

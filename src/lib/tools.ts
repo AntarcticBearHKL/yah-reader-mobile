@@ -5,7 +5,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'get_book_info',
     label: '书籍信息',
     description:
-      '读取当前书的书名、作者、译者、出版社、出版时间、ISBN、字数、评分、分类和简介。回答版本、出版信息、主题概括时使用。',
+      '读取指定书的书名、作者、译者、出版社、出版时间、ISBN、字数、评分、分类和简介。bookId 可以来自书架、微信读书搜索结果或当前书；省略时使用当前书。',
     group: '书籍',
     defaultEnabled: true,
     parameters: {
@@ -19,7 +19,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'get_chapters',
     label: '章节目录',
     description:
-      '读取当前书的完整章节目录，包含章节 UID、标题、层级、字数和付费状态。回答结构、章节定位、阅读计划时使用。',
+      '读取指定书的完整章节目录，包含章节 UID、标题、层级、字数和付费状态。回答结构、章节定位、阅读计划时使用；拿到 chapterUid 后可用 read_chapter_segments 逐段查看。',
     group: '书籍',
     defaultEnabled: true,
     parameters: {
@@ -104,6 +104,53 @@ export const TOOL_META: ToolMeta[] = [
     },
   },
   {
+    name: 'list_shelf_books',
+    label: '书架列表',
+    description:
+      '分页列出读者微信读书书架上的书，返回总数、偏移量和每本书的 bookId、书名、作者、进度、阅读时长、笔记数。想系统浏览书架或判断某本书是否在书架里时使用，不要一次拉取全部。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        offset: { type: 'number', description: '从第几本开始，默认 0' },
+        limit: { type: 'number', description: '每页返回多少本，默认 20，最多 50' },
+      },
+    },
+  },
+  {
+    name: 'search_weread_books',
+    label: '微信读书搜书',
+    description:
+      '在微信读书全站搜索电子书，返回 bookId、书名、作者、评分、分类和简介。用于找书，不要求书已经在读者书架里。拿到 bookId 后可用 get_book_info / get_chapters / read_chapter_segments 继续查看。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '书名、作者或关键词' },
+        limit: { type: 'number', description: '最多返回多少本，默认 10，最多 20' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'web_search',
+    label: '联网搜索',
+    description:
+      '用 DuckDuckGo 免费网页搜索互联网，返回标题、链接和摘要。适合查作者背景、概念解释、书评和外部资料；不要用它替代书里的原文。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '搜索关键词' },
+        limit: { type: 'number', description: '最多返回多少条，默认 6，最多 10' },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'get_reading_stats',
     label: '阅读统计',
     description:
@@ -168,6 +215,28 @@ export const TOOL_META: ToolMeta[] = [
         bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
         chapterUid: { type: 'number', description: '章节 UID，从 get_chapters 获取' },
         maxChars: { type: 'number', description: '最多返回多少字符，默认 12000' },
+      },
+      required: ['chapterUid'],
+    },
+  },
+  {
+    name: 'read_chapter_segments',
+    label: '章节分段',
+    description:
+      '按阅读器分段读取一章：返回每段的 blockId、类型、原文、是否达到总结长度、是否已有 AI 总结、总结内容，以及图片地址。用于逐段分析、检查总结覆盖、定位原文。先用 get_chapters 获取 chapterUid。',
+    group: '阅读',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        chapterUid: { type: 'number', description: '章节 UID，从 get_chapters 获取' },
+        offset: { type: 'number', description: '从第几段开始，默认 0' },
+        limit: { type: 'number', description: '最多返回多少段，默认 40，最多 120' },
+        includeSummaries: {
+          type: 'boolean',
+          description: '是否读取已有段总结，默认 true',
+        },
       },
       required: ['chapterUid'],
     },
