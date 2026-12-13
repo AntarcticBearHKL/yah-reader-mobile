@@ -14,6 +14,7 @@ import type {
   ChapterContent,
   ChapterSummary,
   ReadingSettings,
+  ShelfGroup,
 } from '@/types';
 import { dbGet, dbKeys } from './db';
 import { readChapterSummaries, summarizedChapterUids } from './chapterCache';
@@ -97,6 +98,7 @@ export interface AgentRunOptions {
   apiKey?: string;
   assistant: AgentMessage;
   shelf: Book[];
+  shelfGroups?: ShelfGroup[];
   onUpdate: (message: AgentMessage) => void;
   onPhase: (phase: 'thinking' | 'tools' | 'writing' | 'done' | 'error') => void;
   onUsage?: (usage: unknown) => void | Promise<void>;
@@ -328,7 +330,8 @@ export class AgentRunner {
     args: Record<string, unknown>,
     bookId: string,
     detail: BookDetail,
-    shelf: Book[]
+    shelf: Book[],
+    shelfGroups: ShelfGroup[] = []
   ): Promise<unknown> {
     const targetBookId =
       typeof args.bookId === 'string' && args.bookId.trim() ? args.bookId.trim() : bookId;
@@ -418,6 +421,80 @@ export class AgentRunner {
             finishReading: book.finishReading,
             readUpdateTime: book.readUpdateTime,
           })),
+        };
+      }
+      case 'get_shelf_groups': {
+        let groups = shelfGroups;
+        let groupBooks = shelf;
+        if (!groups.length) {
+          try {
+            const fresh = await this.weread.fetchShelf();
+            groups = fresh.groups ?? [];
+            if (!groupBooks.length) groupBooks = fresh.books;
+          } catch {
+            // Fall through with whatever the app already has.
+          }
+        }
+        const archiveRaw = args.archiveId;
+        const archiveId =
+          archiveRaw === undefined || archiveRaw === null
+            ? undefined
+            : Number(archiveRaw);
+        if (archiveId !== undefined && !Number.isFinite(archiveId)) {
+          return { error: 'archiveId 必须是数字' };
+        }
+        if (archiveId !== undefined) {
+          const group = groups.find(
+            (item) => item.archiveId === archiveId
+          );
+          if (!group) {
+            return {
+              error: '没有找到这个分组，先用 get_shelf_groups 查看列表',
+            };
+          }
+          const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+          const limit = Math.max(
+            1,
+            Math.min(100, Math.floor(Number(args.limit) || 40))
+          );
+          const books = group.bookIds
+            .map((bookId) =>
+              groupBooks.find((book) => book.bookId === bookId)
+            )
+            .filter((book): book is Book => Boolean(book))
+            .slice(offset, offset + limit)
+            .map((book) => ({
+              bookId: book.bookId,
+              title: book.title,
+              author: book.author,
+              progress: book.progress,
+              finishReading: book.finishReading,
+              noteCount: book.noteCount,
+            }));
+          return {
+            archiveId,
+            name: group.name,
+            system: archiveId === 1,
+            total: group.bookIds.length,
+            offset,
+            limit,
+            books,
+          };
+        }
+        return {
+          total: groups.length,
+          groups: groups.map((group) => ({
+            archiveId: group.archiveId,
+            name: group.name,
+            bookCount: group.bookIds.length,
+            system: group.archiveId === 1,
+          })),
+          ...(groups.length
+            ? {}
+            : {
+                message:
+                  '书架接口没有返回分组数据；可能是网页接口没有 archive 字段，或账号没有分组。',
+              }),
         };
       }
       case 'search_weread_books': {
@@ -1142,7 +1219,7 @@ export class AgentRunner {
   }
 
   private async runLlm(options: AgentRunInternal): Promise<AgentMessage> {
-    const { bookId, detail, settings, apiKey, assistant, shelf, onUpdate, onPhase, debug, userMessage } = options;
+    const { bookId, detail, settings, apiKey, assistant, shelf, shelfGroups, onUpdate, onPhase, debug, userMessage } = options;
     if (!apiKey) throw new Error('还没有配置模型 API key');
     const tools = this.enabledTools(settings);
     const messages: LlmMessage[] = [
@@ -1226,7 +1303,14 @@ export class AgentRunner {
         const toolStarted = Date.now();
         let output: unknown;
         try {
-          output = await this.executeTool(name, args, bookId, detail, shelf);
+          output = await this.executeTool(
+            name,
+            args,
+            bookId,
+            detail,
+            shelf,
+            shelfGroups ?? []
+          );
           entry.status = 'done';
           entry.durationMs = Date.now() - toolStarted;
           const serialized = JSON.stringify(output) ?? '';

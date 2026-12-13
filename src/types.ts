@@ -225,10 +225,17 @@ export interface ReadingStats {
   rankText?: string;
 }
 
+export interface ShelfGroup {
+  archiveId: number;
+  name: string;
+  bookIds: string[];
+}
+
 export interface ShelfSnapshot {
   books: Book[];
   total: number;
   syncedAt: number;
+  groups?: ShelfGroup[];
 }
 
 export interface AgentToolCall {

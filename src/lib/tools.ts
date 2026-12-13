@@ -104,6 +104,25 @@ export const TOOL_META: ToolMeta[] = [
     },
   },
   {
+    name: 'get_shelf_groups',
+    label: '书架分组',
+    description:
+      '读取微信读书书架的分组/文件夹（archive）。不带 archiveId 时返回所有分组和每组书数；带 archiveId 时返回该组书籍列表（分页）。只读，不支持创建、移动或删除分组。archiveId=1 是系统「归档」分组。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        archiveId: {
+          type: 'number',
+          description: '分组 ID；省略时只返回分组列表',
+        },
+        offset: { type: 'number', description: '组内书籍从第几本开始，默认 0' },
+        limit: { type: 'number', description: '组内最多返回多少本，默认 40，最多 100' },
+      },
+    },
+  },
+  {
     name: 'list_shelf_books',
     label: '书架列表',
     description:

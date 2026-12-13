@@ -251,6 +251,28 @@ function ToolResult({ call }: { call: AgentDebugCall }) {
     );
   }
 
+  if (call.name === 'get_shelf_groups' && Array.isArray(parsed.groups)) {
+    return (
+      <View style={styles.bookResultWrap}>
+        <Text style={styles.muted}>{parsed.total} 个分组</Text>
+        {parsed.groups.map((group: any) => (
+          <View key={group.archiveId} style={styles.tocRow}>
+            <Text style={styles.tocTitle}>
+              {group.name}
+              {group.system ? '（系统归档）' : ''}
+            </Text>
+            <Text style={styles.tocUid}>
+              {group.bookCount} 本 · {group.archiveId}
+            </Text>
+          </View>
+        ))}
+        {parsed.message ? (
+          <Text style={styles.muted}>{parsed.message}</Text>
+        ) : null}
+      </View>
+    );
+  }
+
   if (Array.isArray(parsed.books)) {
     return (
       <View style={styles.bookResultWrap}>

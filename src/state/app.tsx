@@ -2299,6 +2299,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           apiKey: llmKeyRef.current,
           assistant,
           shelf: shelfRef.current?.books ?? [],
+          shelfGroups: shelfRef.current?.groups ?? [],
           onUpdate,
           onPhase,
           onUsage: async (usage) => {
