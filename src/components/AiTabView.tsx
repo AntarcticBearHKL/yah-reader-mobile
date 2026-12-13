@@ -299,6 +299,244 @@ function ToolResult({ call }: { call: AgentDebugCall }) {
     );
   }
 
+  if (call.name === 'search_book_text' && Array.isArray(parsed.results)) {
+    return (
+      <View style={styles.bookResultWrap}>
+        <Text style={styles.muted}>
+          搜索 {parsed.searchedChapters}/{parsed.totalChapters} 章 ·{' '}
+          {parsed.results.length} 条
+        </Text>
+        {parsed.results.map((result: any, index: number) => (
+          <View
+            key={`${result.chapterUid}-${result.blockId ?? index}`}
+            style={styles.bookResult}>
+            <Text style={styles.bookResultTitle}>
+              {result.chapterTitle ?? `第 ${result.chapterUid} 章`}
+            </Text>
+            <Text style={styles.searchSnippet} selectable>
+              {result.snippet}
+            </Text>
+            {result.blockId ? (
+              <Text style={styles.tocUid}>{result.blockId}</Text>
+            ) : null}
+          </View>
+        ))}
+        {parsed.message ? (
+          <Text style={styles.muted}>{parsed.message}</Text>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (call.name === 'find_quote' && Array.isArray(parsed.matches)) {
+    return (
+      <View style={styles.bookResultWrap}>
+        <Text style={styles.muted}>
+          {parsed.found ? `找到 ${parsed.matches.length} 处` : parsed.message}
+        </Text>
+        {parsed.matches.map((match: any, index: number) => (
+          <View key={`${match.blockId ?? index}`} style={styles.bookResult}>
+            <Text style={styles.bookResultTitle}>
+              {match.source === 'highlight' ? '划线 · ' : ''}
+              {match.chapterTitle ?? '未知章节'}
+            </Text>
+            <Text style={styles.segmentText} selectable>
+              {match.text}
+            </Text>
+            {match.blockId ? (
+              <Text style={styles.tocUid}>{match.blockId}</Text>
+            ) : null}
+          </View>
+        ))}
+      </View>
+    );
+  }
+
+  if (call.name === 'get_chapter_context' && Array.isArray(parsed.segments)) {
+    return (
+      <View style={styles.segmentWrap}>
+        <Text style={styles.segmentSummaryMeta}>
+          {parsed.title ?? '章节'} · 目标 #{Number(parsed.targetIndex ?? 0) + 1}
+          {parsed.chapterSummary ? ' · 已有章概要' : ''}
+        </Text>
+        {parsed.chapterSummary ? (
+          <View style={styles.summaryBox}>
+            <Text style={styles.summaryLabel}>章概要</Text>
+            <Text style={styles.summaryText} selectable>
+              {parsed.chapterSummary}
+            </Text>
+          </View>
+        ) : null}
+        {parsed.segments.map((segment: any, index: number) => (
+          <View key={`${segment.blockId ?? index}`} style={styles.segment}>
+            <View style={styles.segmentHead}>
+              <Text style={styles.segmentIndex}>
+                #{Number(segment.index ?? index) + 1} · {segment.type}
+              </Text>
+              <Text style={styles.segmentStatus}>
+                {segment.hasSummary ? '已总结' : segment.summaryTarget ? '未总结' : '短段落'}
+              </Text>
+            </View>
+            {segment.image ? (
+              <Image
+                source={{ uri: segment.image }}
+                style={styles.segmentImage}
+                contentFit="contain"
+              />
+            ) : (
+              <Text style={styles.segmentText} selectable>
+                {segment.text}
+              </Text>
+            )}
+            {segment.summary ? (
+              <View style={styles.summaryBox}>
+                <Text style={styles.summaryLabel}>段总结</Text>
+                <Text style={styles.summaryText} selectable>
+                  {segment.summary}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ))}
+      </View>
+    );
+  }
+
+  if (call.name === 'get_summary_status') {
+    return (
+      <View style={styles.bookResultWrap}>
+        <Text style={styles.muted}>
+          {parsed.title ?? parsed.bookId}
+          {parsed.summaryTargets !== undefined
+            ? ` · 目标 ${parsed.summaryTargets} 段 · 已总结 ${parsed.summarized} 段`
+            : ` · 已总结 ${parsed.summarizedChapters}/${parsed.totalChapters} 章`}
+        </Text>
+        {Array.isArray(parsed.missing) && parsed.missing.length ? (
+          <>
+            <Text style={styles.tocTitle}>缺少总结的段落</Text>
+            {parsed.missing.map((item: any) => (
+              <View key={item.blockId} style={styles.tocRow}>
+                <Text style={styles.tocTitle} selectable>
+                  {item.text}
+                </Text>
+                <Text style={styles.tocUid}>{item.blockId}</Text>
+              </View>
+            ))}
+          </>
+        ) : null}
+        {Array.isArray(parsed.missingChapters) && parsed.missingChapters.length ? (
+          <>
+            <Text style={styles.tocTitle}>还没有总结的章节</Text>
+            {parsed.missingChapters.map((item: any) => (
+              <View key={item.chapterUid} style={styles.tocRow}>
+                <Text style={styles.tocTitle} selectable>
+                  {item.title}
+                </Text>
+                <Text style={styles.tocUid}>{item.chapterUid}</Text>
+              </View>
+            ))}
+          </>
+        ) : null}
+        {parsed.message ? (
+          <Text style={styles.muted}>{parsed.message}</Text>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (call.name === 'get_book_digest') {
+    return (
+      <View style={styles.bookResultWrap}>
+        <Text style={styles.muted}>
+          {parsed.book?.title} · {parsed.chapters?.length ?? 0} 章概要 ·{' '}
+          {parsed.scope === 'all' ? '全书' : '读到当前章'}
+        </Text>
+        {(parsed.chapters ?? []).map((chapter: any) => (
+          <View key={chapter.chapterUid} style={styles.bookResult}>
+            <Text style={styles.bookResultTitle}>{chapter.title}</Text>
+            <Text style={styles.searchSnippet} selectable>
+              {chapter.overview}
+            </Text>
+          </View>
+        ))}
+        {parsed.highlights?.length ? (
+          <Text style={styles.muted}>划线 {parsed.highlights.length} 条</Text>
+        ) : null}
+        {parsed.thoughts?.length ? (
+          <Text style={styles.muted}>想法 {parsed.thoughts.length} 条</Text>
+        ) : null}
+        {parsed.message ? (
+          <Text style={styles.muted}>{parsed.message}</Text>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (call.name === 'search_all_notes' && Array.isArray(parsed.results)) {
+    return (
+      <View style={styles.bookResultWrap}>
+        <Text style={styles.muted}>
+          搜索 {parsed.searchedBooks} 本缓存书 · {parsed.results.length} 条
+        </Text>
+        {parsed.results.map((result: any, index: number) => (
+          <View
+            key={`${result.bookId}-${index}`}
+            style={styles.bookResult}>
+            <Text style={styles.bookResultTitle}>
+              {result.bookTitle}
+              {result.chapter ? ` · ${result.chapter}` : ''}
+            </Text>
+            <Text style={styles.searchSnippet} selectable>
+              {result.text}
+            </Text>
+            {result.quote ? (
+              <Text style={styles.muted}>{result.quote}</Text>
+            ) : null}
+          </View>
+        ))}
+      </View>
+    );
+  }
+
+  if (call.name === 'compare_highlights') {
+    const lists = [
+      ['共同关注', parsed.shared],
+      ['只有热门划线', parsed.popularOnly],
+      ['只有自己划线', parsed.mineOnly],
+    ] as const;
+    return (
+      <View style={styles.bookResultWrap}>
+        <Text style={styles.muted}>
+          我的 {parsed.myCount} 条 · 热门 {parsed.popularCount} 条
+        </Text>
+        {lists.map(([label, items]) =>
+          Array.isArray(items) && items.length ? (
+            <View key={label} style={styles.bookResult}>
+              <Text style={styles.bookResultTitle}>{label}</Text>
+              {items.map((item: any, index: number) => (
+                <Text key={index} style={styles.searchSnippet} selectable>
+                  {item.count !== undefined ? `${item.count} 人 · ` : ''}
+                  {item.text}
+                </Text>
+              ))}
+            </View>
+          ) : null
+        )}
+        {parsed.message ? (
+          <Text style={styles.muted}>{parsed.message}</Text>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (call.name === 'export_notes') {
+    return (
+      <Text style={styles.code} selectable>
+        {parsed.text ?? '没有可导出的笔记。'}
+      </Text>
+    );
+  }
+
   return (
     <Text style={styles.code} selectable>
       {prettyJson(call.result)}

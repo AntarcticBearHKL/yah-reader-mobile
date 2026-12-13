@@ -241,6 +241,173 @@ export const TOOL_META: ToolMeta[] = [
       required: ['chapterUid'],
     },
   },
+  {
+    name: 'search_book_text',
+    label: '书内搜索',
+    description:
+      '在书里搜索关键词或句子，返回命中的章节、blockId、命中片段和大致位置。优先搜索已下载章节；scope=all 时会按需拉取未缓存章节，速度较慢。适合回答“书里哪里提到 X”。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        query: { type: 'string', description: '要搜索的关键词或句子' },
+        scope: {
+          type: 'string',
+          enum: ['downloaded', 'all'],
+          description: 'downloaded 只搜已缓存章节；all 按需拉取全书，默认 downloaded',
+        },
+        limit: { type: 'number', description: '最多返回多少条命中，默认 8，最多 20' },
+        maxChapters: {
+          type: 'number',
+          description: '最多扫描多少章，默认 80，最多 200',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'find_quote',
+    label: '查找引用',
+    description:
+      '验证一句话是不是书里的原文，返回精确的章节、blockId 和原文；也会检查读者的划线。scope=all 时会按需拉取未缓存章节。找不到就明确返回未找到，避免编造引用。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        query: { type: 'string', description: '要验证的句子或片段' },
+        scope: {
+          type: 'string',
+          enum: ['downloaded', 'all'],
+          description: '默认 downloaded',
+        },
+        limit: { type: 'number', description: '最多返回多少条，默认 5' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'get_chapter_context',
+    label: '段落上下文',
+    description:
+      '取某一章中某个段落前后的几段，返回前后文、段总结、章概要和图片。先用 search_book_text 或 read_chapter_segments 拿到 blockId/index。比重新拉整章更省 token。',
+    group: '阅读',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        chapterUid: { type: 'number', description: '章节 UID' },
+        blockId: { type: 'string', description: '目标段落 blockId，例如 b0012' },
+        index: { type: 'number', description: '没有 blockId 时按段落序号定位' },
+        before: { type: 'number', description: '向前取几段，默认 2，最多 8' },
+        after: { type: 'number', description: '向后取几段，默认 2，最多 8' },
+      },
+      required: ['chapterUid'],
+    },
+  },
+  {
+    name: 'get_summary_status',
+    label: '总结覆盖',
+    description:
+      '不返回全文，只返回总结覆盖情况：整本书哪些章有总结，或指定章节有多少段达到总结长度、多少段已有总结、哪些段还缺总结、章概要是否存在。适合回答“哪些段落没总结”。',
+    group: '阅读',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        chapterUid: { type: 'number', description: '章节 UID；省略时返回整本书的覆盖情况' },
+      },
+    },
+  },
+  {
+    name: 'get_book_digest',
+    label: '全书素材',
+    description:
+      '汇总一本书的章概要、我的划线和想法，作为写全书复盘/读后感的素材。scope=read 只取读到当前章，scope=all 取全书；不会自己生成文章，由模型根据返回内容组织回答。',
+    group: '阅读',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        scope: {
+          type: 'string',
+          enum: ['read', 'all'],
+          description: 'read 只到当前阅读章节；all 取全书，默认 read',
+        },
+        limitChapters: {
+          type: 'number',
+          description: '最多汇总多少章，默认 30，最多 100',
+        },
+        includeNotes: {
+          type: 'boolean',
+          description: '是否包含划线和想法，默认 true',
+        },
+      },
+    },
+  },
+  {
+    name: 'search_all_notes',
+    label: '跨书找笔记',
+    description:
+      '按关键词搜索本机已缓存书籍的划线和想法，返回书名、章节和原文。只覆盖已打开并缓存过详情的书；找不到时会明确说明。适合回答“我在别的书里也划过类似的话吗”。',
+    group: '笔记',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '要搜索的关键词' },
+        limit: { type: 'number', description: '最多返回多少条，默认 10，最多 40' },
+        scope: {
+          type: 'string',
+          enum: ['highlights', 'thoughts', 'both'],
+          description: '搜索划线、想法或两者，默认 both',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'compare_highlights',
+    label: '划线对比',
+    description:
+      '比较读者自己的划线和热门划线：共同关注、只有热门划线、只有自己划线。可限定章节。适合回答“我和大多数读者关注点有什么不同”。',
+    group: '笔记',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        chapterUid: { type: 'number', description: '只比较某一章；省略时比较整本书' },
+        limit: { type: 'number', description: '每组最多返回多少条，默认 8' },
+      },
+    },
+  },
+  {
+    name: 'export_notes',
+    label: '导出笔记',
+    description:
+      '把一本书的划线和想法按章节整理成 Markdown 或纯文本，返回可直接复制的文本。不会写入文件，也不会修改微信读书。',
+    group: '笔记',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        format: {
+          type: 'string',
+          enum: ['markdown', 'text'],
+          description: '默认 markdown',
+        },
+        limit: { type: 'number', description: '最多导出多少条，默认 80' },
+      },
+    },
+  },
 ];
 
 export const DEFAULT_TOOLS: Record<string, boolean> = Object.fromEntries(
