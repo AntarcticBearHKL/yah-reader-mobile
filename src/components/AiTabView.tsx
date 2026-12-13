@@ -745,17 +745,6 @@ export function AiTabView() {
                   )} 次工具`}
                 </Text>
               ) : null}
-              {message.debug?.userMessage ? (
-                <CollapsibleBlock
-                  title="用户消息（上下文 + 问题）"
-                  meta={`${message.debug.userMessage.length.toLocaleString()} 字符`}
-                  preview={clip(message.debug.userMessage, 110)}
-                  tone="system">
-                  <Text style={styles.code} selectable>
-                    {message.debug.userMessage}
-                  </Text>
-                </CollapsibleBlock>
-              ) : null}
               {message.debug?.steps.map((step) => (
                 <View key={`${message.id}-${step.round}`} style={styles.stepGroup}>
                   {step.calls.length ? <ThinkingBlock step={step} /> : null}
