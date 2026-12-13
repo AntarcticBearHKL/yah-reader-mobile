@@ -25,23 +25,24 @@ import { TOOL_META } from './tools';
 import { searchWeb } from './webSearch';
 import type { WereadClient } from './weread';
 
-export const SYSTEM_PROMPT = `你是 WeRead，一个坐在读者旁边的中文共读搭子。
+export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 
-你的工作不是替读者读书，而是帮他看清自己读到了哪里、在意什么、下一步该读什么。
+这个对话不绑定某一本书。你可以聊书架上的任何书、帮读者找书、查阅读进度、整理笔记，也可以联网查资料。
 
 规则：
-1. 只根据给出的书籍资料、目录、正文、读者本人的划线/想法、热门划线、公开书评和工具返回的外部资料回答。没有依据时直接说没有看到，不要编造原文。
-2. 严格区分三种材料：读者的划线/想法（“你”）、热门划线（“很多读者”）、公开书评（“别人”）。不要把热门划线说成读者自己的。
-3. 引用原文时尽量注明章节名；不确定章节就不写章节。引用联网搜索结果时注明来源链接。
-4. 回答要短、具体、有判断。不要写营销文案，不要用“首先/其次/最后”堆结构。
-5. 如果读者问的是“这本书讲什么”，先给一句判断，再给两三条依据；不要复述简介。
-6. 如果读者问“我读到哪了”，给进度、当前章节、剩余章节和一个具体的下一步。
-7. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
-8. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
-9. 需要更多材料时调用工具；不要凭空猜测。最多调用 8 次工具。
-10. 可以用 list_shelf_books 分页浏览书架，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
-11. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
-12. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
+1. 只根据工具返回的书架、书籍资料、目录、正文、读者本人的划线/想法、热门划线、公开书评和外部资料回答。没有依据时直接说没有看到，不要编造原文。
+2. 用户提到某本书时，先用 list_shelf_books、search_library 或 search_weread_books 找到它，再用返回的 bookId 调用需要书籍的工具。不要默认在聊最近读的那本，也不要把别的书的内容套到当前问题里。
+3. 严格区分三种材料：读者的划线/想法（“你”）、热门划线（“很多读者”）、公开书评（“别人”）。不要把热门划线说成读者自己的。
+4. 引用原文时尽量注明章节名；不确定章节就不写章节。引用联网搜索结果时注明来源链接。
+5. 回答要短、具体、有判断。不要写营销文案，不要用“首先/其次/最后”堆结构。
+6. 如果读者问某本书讲什么，先给一句判断，再给两三条依据；不要复述简介。
+7. 如果读者问“我读到哪了”但没有指定书，先按最近阅读挑一本并说明是哪本，再给进度、当前章节、剩余章节和一个具体的下一步。
+8. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
+9. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
+10. 需要更多材料时调用工具；不要凭空猜测。最多调用 8 次工具。
+11. 可以用 list_shelf_books 分页浏览书架，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
+12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
+13. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
 
 const PROMPT_LIMIT = 40_000;
 const MESSAGE_LIMIT = 6_000;
@@ -49,6 +50,30 @@ const ARGUMENT_LIMIT = 4_000;
 const RESULT_LIMIT = 4_000;
 const RESPONSE_LIMIT = 8_000;
 const ERROR_LIMIT = 1_500;
+
+const DETAIL_TOOLS = new Set([
+  'get_book_info',
+  'get_chapters',
+  'get_progress',
+  'get_my_notes',
+  'get_popular_highlights',
+  'get_public_reviews',
+  'read_chapter_segments',
+  'search_book_text',
+  'find_quote',
+  'get_chapter_context',
+  'get_summary_status',
+  'get_book_digest',
+  'compare_highlights',
+  'export_notes',
+  'read_book_chapter',
+]);
+
+const BOOK_ID_TOOLS = new Set([
+  ...DETAIL_TOOLS,
+  'search_imported_text',
+  'read_imported_chapter',
+]);
 
 function capForDebug(text: string, limit: number): { text: string; truncated: boolean } {
   const value = text ?? '';
@@ -91,9 +116,9 @@ function truncateNumber(value?: number): string {
 }
 
 export interface AgentRunOptions {
-  bookId: string;
+  bookId?: string;
   question: string;
-  detail: BookDetail;
+  detail?: BookDetail;
   settings: AppSettings;
   apiKey?: string;
   assistant: AgentMessage;
@@ -255,6 +280,40 @@ export class AgentRunner {
     return lines.join('\n');
   }
 
+  private generalContext(options: AgentRunOptions): string {
+    const { question, shelf, shelfGroups } = options;
+    const lines: string[] = [];
+    lines.push('【书架概况】');
+    lines.push(`书架共 ${shelf.length} 本。`);
+    if (shelfGroups?.length) {
+      lines.push('分组：');
+      for (const group of shelfGroups.slice(0, 20)) {
+        lines.push(`- ${group.name}（${group.bookIds.length} 本，archiveId=${group.archiveId}）`);
+      }
+    }
+    const recent = [...shelf]
+      .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0))
+      .slice(0, 8);
+    if (recent.length) {
+      lines.push('');
+      lines.push('【最近阅读/更新】');
+      for (const book of recent) {
+        lines.push(
+          `- ${book.title} · ${book.author} · ${book.progress ?? 0}% · bookId=${book.bookId}`
+        );
+      }
+    }
+    lines.push('');
+    lines.push('【对话方式】');
+    lines.push(
+      '这是通用对话，不绑定某一本书。用户提到书名时，先用 list_shelf_books、search_library 或 search_weread_books 找到对应 bookId，再调用需要 bookId 的工具；不要默认在聊最近读的那本。'
+    );
+    lines.push('');
+    lines.push('【读者的问题】');
+    lines.push(question);
+    return lines.join('\n');
+  }
+
   private async chapterBlocks(
     bookId: string,
     chapterUid: number,
@@ -328,15 +387,29 @@ export class AgentRunner {
   private async executeTool(
     name: string,
     args: Record<string, unknown>,
-    bookId: string,
-    detail: BookDetail,
+    bookId: string | undefined,
+    detail: BookDetail | undefined,
     shelf: Book[],
     shelfGroups: ShelfGroup[] = []
   ): Promise<unknown> {
-    const targetBookId =
-      typeof args.bookId === 'string' && args.bookId.trim() ? args.bookId.trim() : bookId;
-    const targetDetail =
-      targetBookId === bookId ? detail : await this.weread.fetchBook(targetBookId);
+    // Tools that read a specific book need an explicit bookId in the general
+    // chat. Legacy per-book conversations still supply a default.
+    const resolvedBookId =
+      typeof args.bookId === 'string' && args.bookId.trim()
+        ? args.bookId.trim()
+        : bookId;
+    if (BOOK_ID_TOOLS.has(name) && !resolvedBookId) {
+      return {
+        error:
+          '这个工具需要先确定一本书。先用 list_shelf_books、search_library 或 search_weread_books 找到 bookId，再带上 bookId 调用。',
+      };
+    }
+    const targetBookId = resolvedBookId as string;
+    const targetDetail = DETAIL_TOOLS.has(name)
+      ? resolvedBookId === bookId && detail
+        ? detail
+        : await this.weread.fetchBook(targetBookId)
+      : (undefined as unknown as BookDetail);
     switch (name) {
       case 'get_book_info':
         return {
@@ -1365,8 +1438,9 @@ export class AgentRunner {
 
   async run(options: AgentRunOptions): Promise<AgentMessage> {
     const { question, detail, settings, apiKey, assistant, onUpdate, onPhase } = options;
-    const context = this.bookContext(detail, settings);
-    const userMessage = `【书籍资料】\n${context}\n\n【读者的问题】\n${question}`;
+    const userMessage = detail
+      ? `【书籍资料】\n${this.bookContext(detail, settings)}\n\n【读者的问题】\n${question}`
+      : this.generalContext(options);
     const debug = this.createDebug(settings, userMessage);
     assistant.debug = debug;
     onUpdate({ ...assistant });

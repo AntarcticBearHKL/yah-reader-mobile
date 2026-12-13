@@ -4,14 +4,13 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronUp,
-  Sparkles,
   Trash2,
   Wrench,
-  X,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator as NativeSpinner,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -24,16 +23,13 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SYSTEM_PROMPT } from '@/lib/agent';
-import { isReading } from '@/lib/format';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import type {
   AgentDebugCall,
   AgentDebugStep,
   AgentMessage,
-  Book,
 } from '@/types';
 import { useApp } from '@/state/app';
-import { Cover } from './Cover';
 
 function clip(text: string, length = 90): string {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -633,70 +629,13 @@ function UserBlock({ message }: { message: AgentMessage }) {
   );
 }
 
-function BookPicker({
-  books,
-  onPick,
-  onClose,
-}: {
-  books: Book[];
-  onPick: (bookId: string) => void;
-  onClose?: () => void;
-}) {
-  return (
-    <View style={styles.picker}>
-      <View style={styles.pickerHead}>
-        <View>
-          <Text style={styles.pickerKicker}>选择书目</Text>
-          <Text style={styles.pickerHint}>挑一本书，和它一起读。</Text>
-        </View>
-        {onClose ? (
-          <Pressable onPress={onClose} hitSlop={8}>
-            <X size={18} color={colors.faint} />
-          </Pressable>
-        ) : null}
-      </View>
-      <ScrollView showsVerticalScrollIndicator={false}>
-        {[...books]
-          .slice()
-          .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0))
-          .slice(0, 30)
-          .map((book) => (
-            <Pressable
-              key={book.bookId}
-              onPress={() => onPick(book.bookId)}
-              style={({ pressed }) => [styles.pickRow, pressed ? styles.pressed : null]}>
-              <Cover book={book} size="sm" />
-              <View style={styles.pickText}>
-                <Text style={styles.pickTitle} numberOfLines={1}>
-                  {book.title}
-                </Text>
-                <Text style={styles.pickAuthor} numberOfLines={1}>
-                  {book.author}
-                </Text>
-              </View>
-            </Pressable>
-          ))}
-      </ScrollView>
-    </View>
-  );
-}
-
 export function AiTabView() {
-  const {
-    agent,
-    agentBook,
-    shelf,
-    selectAgentBook,
-    ask,
-    clearChat,
-    closeAgent,
-  } = useApp();
+  const { agent, openAgent, ask, clearChat, closeAgent } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [draft, setDraft] = useState('');
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const scrollRef = useRef<any>(null);
-  const books = shelf?.books ?? [];
   const promptText =
     [...agent.messages]
       .reverse()
@@ -704,13 +643,17 @@ export function AiTabView() {
     SYSTEM_PROMPT;
 
   useEffect(() => {
-    if (agentBook || pickerOpen || !books.length) return;
-    const ordered = [...books].sort(
-      (a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0)
+    const show = Keyboard.addListener('keyboardDidShow', () =>
+      setKeyboardOpen(true)
     );
-    const target = ordered.find(isReading) ?? ordered[0];
-    if (target) void selectAgentBook(target.bookId);
-  }, [agentBook, books, pickerOpen, selectAgentBook]);
+    const hide = Keyboard.addListener('keyboardDidHide', () =>
+      setKeyboardOpen(false)
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(
@@ -722,182 +665,165 @@ export function AiTabView() {
 
   useFocusEffect(
     useCallback(() => {
+      void openAgent();
       return () => {
         closeAgent();
       };
-    }, [closeAgent])
+    }, [closeAgent, openAgent])
   );
 
   const send = () => {
     const question = draft.trim();
-    if (!question || agent.running || !agentBook) return;
+    if (!question || agent.running) return;
     setDraft('');
     void ask(question);
   };
-
-  const showPicker = !agentBook || pickerOpen;
 
   return (
     <KeyboardAvoidingView
       style={styles.page}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
-        <View style={styles.headerMark}>
-          <Sparkles size={15} color={colors.accentDeep} strokeWidth={1.9} />
-        </View>
-        <Pressable
-          style={styles.headerText}
-          disabled={agent.running}
-          onPress={() => setPickerOpen((value) => !value)}>
-          <Text style={styles.headerKicker}>AI 共读 · 工具对话</Text>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {agentBook?.title ?? '选择一本书'}
+      <ScrollView
+        ref={scrollRef}
+        style={styles.scroll}
+        contentContainerStyle={[
+          styles.messages,
+          { paddingTop: insets.top + 16 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}>
+        <CollapsibleBlock
+          title="系统提示词"
+          meta="角色、规则与工具使用方式"
+          preview={clip(promptText, 120)}
+          tone="system">
+          <Text style={styles.code} selectable>
+            {promptText}
           </Text>
-        </Pressable>
-        <View style={styles.headerActions}>
-          {agentBook ? (
-            <Pressable
-              onPress={() => void clearChat()}
-              hitSlop={8}
-              style={({ pressed }) => (pressed ? styles.pressed : null)}>
-              <Trash2 size={17} color={colors.faint} strokeWidth={1.8} />
-            </Pressable>
-          ) : null}
-          <Pressable
-            onPress={() => router.push('/ai-tools')}
-            hitSlop={8}
-            style={({ pressed }) => (pressed ? styles.pressed : null)}>
-            <Wrench size={18} color={colors.accentDeep} strokeWidth={1.8} />
-          </Pressable>
-        </View>
-      </View>
+        </CollapsibleBlock>
 
-      {showPicker ? (
-        <BookPicker
-          books={books}
-          onPick={(bookId) => {
-            setPickerOpen(false);
-            void selectAgentBook(bookId);
-          }}
-          onClose={agentBook ? () => setPickerOpen(false) : undefined}
-        />
-      ) : (
-        <>
-          <ScrollView
-            ref={scrollRef}
-            style={styles.scroll}
-            contentContainerStyle={[styles.messages, { paddingBottom: 140 }]}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}>
-            <CollapsibleBlock
-              title="系统提示词"
-              meta="角色、规则与工具使用方式"
-              preview={clip(promptText, 120)}
-              tone="system">
-              <Text style={styles.code} selectable>
-                {promptText}
-              </Text>
-            </CollapsibleBlock>
-
-            {!agent.messages.length ? (
-              <View style={styles.markWrap}>
-                <Text style={styles.mark}>WeRead</Text>
-                <Text style={styles.markHint}>
-                  可以问书，也可以让它搜书架、搜微信读书、联网查资料。
-                </Text>
-                <View style={styles.suggestions}>
-                  {[
-                    '我读到哪了？',
-                    '书架里有什么书？',
-                    '帮我搜一本讲设计史的书',
-                    '这一章分了几段，哪些段落有总结？',
-                  ].map((prompt) => (
-                    <Pressable
-                      key={prompt}
-                      onPress={() => {
-                        if (!agent.running) void ask(prompt);
-                      }}
-                      style={({ pressed }) => [
-                        styles.suggestion,
-                        pressed ? styles.pressed : null,
-                      ]}>
-                      <Text style={styles.suggestionText}>{prompt}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-            ) : null}
-
-            {agent.messages.map((message) =>
-              message.role === 'user' ? (
-                <UserBlock key={message.id} message={message} />
-              ) : (
-                <View key={message.id} style={styles.turn}>
-                  {message.debug?.steps.length ? (
-                    <Text style={styles.turnLabel}>
-                      回答 · {message.debug.steps.length} 轮
-                      {` · ${message.debug.steps.reduce(
-                        (sum, step) => sum + step.calls.length,
-                        0
-                      )} 次工具`}
-                    </Text>
-                  ) : null}
-                  {message.debug?.userMessage ? (
-                    <CollapsibleBlock
-                      title="用户消息（书籍资料 + 问题）"
-                      meta={`${message.debug.userMessage.length.toLocaleString()} 字符`}
-                      preview={clip(message.debug.userMessage, 110)}
-                      tone="system">
-                      <Text style={styles.code} selectable>
-                        {message.debug.userMessage}
-                      </Text>
-                    </CollapsibleBlock>
-                  ) : null}
-                  {message.debug?.steps.map((step) => (
-                    <View key={`${message.id}-${step.round}`} style={styles.stepGroup}>
-                      {step.calls.length ? <ThinkingBlock step={step} /> : null}
-                      {step.calls.map((call) => (
-                        <ToolCallBlock key={call.id} call={call} />
-                      ))}
-                    </View>
-                  ))}
-                  <ReplyBlock message={message} />
-                </View>
-              )
-            )}
-          </ScrollView>
-
-          <View
-            style={[
-              styles.composer,
-              { paddingBottom: Math.max(insets.bottom + 92, 100) },
-            ]}>
-            <TextInput
-              value={draft}
-              onChangeText={setDraft}
-              style={styles.input}
-              multiline
-              spellCheck={false}
-              placeholder="问点什么…"
-              placeholderTextColor={colors.faint}
-            />
-            <Pressable
-              onPress={send}
-              disabled={agent.running || !draft.trim()}
-              style={({ pressed }) => [
-                styles.send,
-                pressed ? styles.pressed : null,
-                agent.running || !draft.trim() ? styles.sendDisabled : null,
-              ]}>
-              {agent.running ? (
-                <NativeSpinner size="small" color={colors.background} />
-              ) : (
-                <ArrowUp size={18} color={colors.background} strokeWidth={2.2} />
-              )}
-            </Pressable>
+        {!agent.messages.length ? (
+          <View style={styles.markWrap}>
+            <Text style={styles.mark}>WeRead</Text>
+            <Text style={styles.markHint}>
+              可以聊书架上的任何书，也可以让它搜书、查资料、整理笔记。
+            </Text>
+            <View style={styles.suggestions}>
+              {[
+                '我读到哪了？',
+                '书架里有什么书？',
+                '帮我搜一本讲设计史的书',
+                '最近有什么值得读的？',
+              ].map((prompt) => (
+                <Pressable
+                  key={prompt}
+                  onPress={() => {
+                    if (!agent.running) void ask(prompt);
+                  }}
+                  style={({ pressed }) => [
+                    styles.suggestion,
+                    pressed ? styles.pressed : null,
+                  ]}>
+                  <Text style={styles.suggestionText}>{prompt}</Text>
+                </Pressable>
+              ))}
+            </View>
           </View>
-        </>
-      )}
+        ) : null}
+
+        {agent.messages.map((message) =>
+          message.role === 'user' ? (
+            <UserBlock key={message.id} message={message} />
+          ) : (
+            <View key={message.id} style={styles.turn}>
+              {message.debug?.steps.length ? (
+                <Text style={styles.turnLabel}>
+                  回答 · {message.debug.steps.length} 轮
+                  {` · ${message.debug.steps.reduce(
+                    (sum, step) => sum + step.calls.length,
+                    0
+                  )} 次工具`}
+                </Text>
+              ) : null}
+              {message.debug?.userMessage ? (
+                <CollapsibleBlock
+                  title="用户消息（上下文 + 问题）"
+                  meta={`${message.debug.userMessage.length.toLocaleString()} 字符`}
+                  preview={clip(message.debug.userMessage, 110)}
+                  tone="system">
+                  <Text style={styles.code} selectable>
+                    {message.debug.userMessage}
+                  </Text>
+                </CollapsibleBlock>
+              ) : null}
+              {message.debug?.steps.map((step) => (
+                <View key={`${message.id}-${step.round}`} style={styles.stepGroup}>
+                  {step.calls.length ? <ThinkingBlock step={step} /> : null}
+                  {step.calls.map((call) => (
+                    <ToolCallBlock key={call.id} call={call} />
+                  ))}
+                </View>
+              ))}
+              <ReplyBlock message={message} />
+            </View>
+          )
+        )}
+      </ScrollView>
+
+      <View
+        style={[
+          styles.composer,
+          {
+            paddingBottom: keyboardOpen
+              ? 12
+              : Math.max(insets.bottom + 8, 28) + 92,
+          },
+        ]}>
+        <Pressable
+          onPress={() => router.push('/ai-tools')}
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.composerButton,
+            pressed ? styles.pressed : null,
+          ]}>
+          <Wrench size={17} color={colors.accentDeep} strokeWidth={1.8} />
+        </Pressable>
+        {agent.messages.length ? (
+          <Pressable
+            onPress={() => void clearChat()}
+            disabled={agent.running}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.composerButton,
+              pressed ? styles.pressed : null,
+            ]}>
+            <Trash2 size={16} color={colors.faint} strokeWidth={1.8} />
+          </Pressable>
+        ) : null}
+        <TextInput
+          value={draft}
+          onChangeText={setDraft}
+          style={styles.input}
+          multiline
+          spellCheck={false}
+          placeholder="问点什么…"
+          placeholderTextColor={colors.faint}
+        />
+        <Pressable
+          onPress={send}
+          disabled={agent.running || !draft.trim()}
+          style={({ pressed }) => [
+            styles.send,
+            pressed ? styles.pressed : null,
+            agent.running || !draft.trim() ? styles.sendDisabled : null,
+          ]}>
+          {agent.running ? (
+            <NativeSpinner size="small" color={colors.background} />
+          ) : (
+            <ArrowUp size={18} color={colors.background} strokeWidth={2.2} />
+          )}
+        </Pressable>
+      </View>
     </KeyboardAvoidingView>
   );
 }
@@ -907,96 +833,12 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
-  header: {
-    paddingHorizontal: spacing.three,
-    paddingBottom: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
-    backgroundColor: colors.background,
-  },
-  headerMark: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: colors.selected,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerText: {
-    flex: 1,
-    gap: 1,
-  },
-  headerKicker: {
-    color: colors.accent,
-    fontFamily: fonts.bold,
-    fontSize: 9,
-    letterSpacing: 2,
-  },
-  headerTitle: {
-    color: colors.text,
-    fontFamily: fonts.bold,
-    fontSize: 15,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  picker: {
-    flex: 1,
-    paddingHorizontal: spacing.three,
-    paddingTop: 16,
-  },
-  pickerHead: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginBottom: 10,
-  },
-  pickerKicker: {
-    color: colors.accent,
-    fontFamily: fonts.bold,
-    fontSize: 9.5,
-    letterSpacing: 2.4,
-  },
-  pickerHint: {
-    marginTop: 4,
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 12,
-  },
-  pickRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
-  },
-  pickText: {
-    flex: 1,
-    gap: 3,
-  },
-  pickTitle: {
-    color: colors.text,
-    fontFamily: fonts.regular,
-    fontSize: 14,
-  },
-  pickAuthor: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 11,
-  },
   scroll: {
     flex: 1,
   },
   messages: {
     padding: spacing.three,
-    paddingBottom: 140,
+    paddingBottom: 20,
     gap: 10,
   },
   markWrap: {
@@ -1296,6 +1138,12 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.line,
     backgroundColor: colors.background,
+  },
+  composerButton: {
+    width: 26,
+    height: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   input: {
     flex: 1,

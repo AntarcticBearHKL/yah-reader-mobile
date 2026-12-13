@@ -1,5 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import {
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors, fonts } from '@/lib/theme';
@@ -23,13 +31,29 @@ export function FloatingTabBar({
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { setSearchOpen } = useApp();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const barWidth = Math.min(width - 24, 460);
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () =>
+      setKeyboardOpen(true)
+    );
+    const hide = Keyboard.addListener('keyboardDidHide', () =>
+      setKeyboardOpen(false)
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   const pressTab = (routeKey: string, focused: boolean) => {
     if (focused) return;
     setSearchOpen(false);
     navigateToTab(routeKey);
   };
+
+  if (keyboardOpen) return null;
 
   return (
     <View

@@ -25,7 +25,6 @@ import {
 } from '@/lib/import';
 import { deleteFontFile } from '@/lib/googleFonts';
 import { startLoginKeepAlive, stopLoginKeepAlive } from '@/lib/keepAlive';
-import { isReading } from '@/lib/format';
 import { AgentRunner } from '@/lib/agent';
 import { downloadedChapterUids } from '@/lib/chapterCache';
 import { cacheChapterImages } from '@/lib/imageCache';
@@ -180,6 +179,8 @@ const EMPTY_AGENT: AgentState = {
   messages: [],
 };
 
+const CHAT_MESSAGES_KEY = 'messages:chat';
+
 interface Profile {
   vid?: string;
   nickname?: string;
@@ -272,7 +273,7 @@ interface AppContextValue {
   addCustomFont(font: CustomFont): Promise<void>;
   removeCustomFont(key: string): Promise<void>;
   applyCustomFont(key: string): Promise<void>;
-  openAgent(bookId?: string): Promise<void>;
+  openAgent(): Promise<void>;
   selectAgentBook(bookId: string): Promise<void>;
   closeAgent(): void;
   ask(question: string): Promise<void>;
@@ -2202,29 +2203,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [setAgent]
   );
 
-  const openAgent = useCallback(
-    async (bookId?: string) => {
-      const target =
-        bookId ??
-        selectedBookIdRef.current ??
-        shelfRef.current?.books.find(isReading)?.bookId ??
-        shelfRef.current?.books[0]?.bookId;
-      if (!target) {
-        setAgentOpen(true);
-        return;
-      }
-      await selectAgentBook(target);
-    },
-    [selectAgentBook]
-  );
+  const openAgent = useCallback(async () => {
+    setAgentOpen(true);
+    if (agentRef.current.running) return;
+    if (!agentRef.current.bookId && agentRef.current.messages.length) return;
+    const messages = (await dbGet<AgentMessage[]>(CHAT_MESSAGES_KEY)) ?? [];
+    setAgent({
+      running: false,
+      phase: 'idle',
+      messages,
+    });
+  }, [setAgent]);
 
   const closeAgent = useCallback(() => setAgentOpen(false), []);
 
   const ask = useCallback(
     async (question: string) => {
-      const bookId = agentRef.current.bookId ?? agentBookIdRef.current;
-      if (!bookId || agentRef.current.running) return;
-      const clean = question.trim() || '给我一张共读卡。';
+      if (agentRef.current.running) return;
+      const bookId = agentRef.current.bookId;
+      const chatKey = bookId ? `messages:${bookId}` : CHAT_MESSAGES_KEY;
+      const clean = question.trim() || '有什么可以帮你？';
       const now = Date.now();
       const userMessage: AgentMessage = {
         id: `${now}-user`,
@@ -2247,12 +2245,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // prompt/tool result would make each message array write far too large.
       const persistMessages = (messages: AgentMessage[]) => {
         void dbSet(
-          `messages:${bookId}`,
+          chatKey,
           messages.map((message) => ({ ...message, debug: undefined }))
         );
       };
-      // Show the question and the pending reply before loading book detail or
-      // calling the model. Opening a book from the shelf can take a while.
+      // Show the question and the pending reply before loading a book detail
+      // or calling the model. The general chat never waits for a book.
       setAgent({
         running: true,
         phase: 'syncing',
@@ -2262,27 +2260,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
       persistMessages(baseMessages);
 
-      const cachedDetail =
-        detailRef.current?.book.bookId === bookId ? detailRef.current : null;
-      const detail = cachedDetail ?? (await loadBook(bookId));
-      if (!detail) {
-        const failed: AgentMessage = {
-          ...assistant,
-          content: '这本书暂时读不到。',
-          pending: false,
-          error: true,
-        };
-        setAgent((previous) => {
-          const messages = mergeMessage(previous.messages, failed);
-          persistMessages(messages);
-          return { ...previous, running: false, phase: 'error', messages };
-        });
-        return;
+      let detail: BookDetail | undefined;
+      if (bookId) {
+        const cachedDetail =
+          detailRef.current?.book.bookId === bookId ? detailRef.current : null;
+        detail = cachedDetail ?? (await loadBook(bookId)) ?? undefined;
+        if (!detail) {
+          const failed: AgentMessage = {
+            ...assistant,
+            content: '这本书暂时读不到。',
+            pending: false,
+            error: true,
+          };
+          setAgent((previous) => {
+            const messages = mergeMessage(previous.messages, failed);
+            persistMessages(messages);
+            return { ...previous, running: false, phase: 'error', messages };
+          });
+          return;
+        }
+        setAgent((previous) => ({
+          ...previous,
+          bookTitle: detail?.book.title,
+        }));
       }
-      setAgent((previous) => ({
-        ...previous,
-        bookTitle: detail.book.title,
-      }));
 
       const onUpdate = (message: AgentMessage) => {
         setAgent((previous) => {
@@ -2308,7 +2309,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           onUpdate,
           onPhase,
           onUsage: async (usage) => {
-            await recordUsage('chat', bookId, usage);
+            await recordUsage('chat', bookId ?? 'global', usage);
           },
         });
         setAgent((previous) => {
@@ -2341,8 +2342,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const clearChat = useCallback(async () => {
     const bookId = agentRef.current.bookId;
-    if (!bookId) return;
-    await dbDelete(`messages:${bookId}`);
+    await dbDelete(bookId ? `messages:${bookId}` : CHAT_MESSAGES_KEY);
     setAgent((previous) => ({ ...previous, messages: [] }));
   }, [setAgent]);
 
