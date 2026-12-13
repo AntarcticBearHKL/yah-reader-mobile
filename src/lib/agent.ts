@@ -42,8 +42,9 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 10. 需要更多材料时调用工具；不要凭空猜测。最多调用 8 次工具。
 11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
-13. 读者要求创建、移动或删除书架分组时：当前客户端只有只读权限（网页登录没有客户端 vid/skey），不要假装能写，也不要只回一句“不能”。先用 get_shelf_categories / get_shelf_groups 给出具体的分组方案（组名、书数、代表书），再说明限制和下一步。读者说“不用真的动”时，只给方案，不要调用任何写接口。
-14. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
+13. 书架写操作（建组、移书、删组）已经可用：用户明确要求时直接调用 create_shelf_group / move_books_to_group / delete_shelf_group。先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多移 40 本。删除非空分组要先说明书会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”。
+14. 如果写工具返回凭据或权限错误，让读者打开「我的 → 书架写权限」扫码启用客户端登录；不要编造成功，也不要反复重试同一个失败请求。
+15. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
 
 const PROMPT_LIMIT = 40_000;
 const MESSAGE_LIMIT = 6_000;
@@ -128,6 +129,7 @@ export interface AgentRunOptions {
   onUpdate: (message: AgentMessage) => void;
   onPhase: (phase: 'thinking' | 'tools' | 'writing' | 'done' | 'error') => void;
   onUsage?: (usage: unknown) => void | Promise<void>;
+  onShelfChanged?: () => void | Promise<void>;
 }
 
 interface AgentRunInternal extends AgentRunOptions {
@@ -136,6 +138,8 @@ interface AgentRunInternal extends AgentRunOptions {
 }
 
 export class AgentRunner {
+  private shelfChanged = false;
+
   constructor(private readonly weread: WereadClient) {}
 
   private enabledTools(settings: AppSettings): LlmTool[] {
@@ -385,6 +389,28 @@ export class AgentRunner {
     return uids;
   }
 
+  private findShelfGroup(
+    groups: ShelfGroup[],
+    args: Record<string, unknown>
+  ): ShelfGroup | undefined {
+    const rawId = args.archiveId;
+    const archiveId =
+      rawId === undefined || rawId === null ? undefined : Number(rawId);
+    if (archiveId !== undefined && Number.isFinite(archiveId)) {
+      return groups.find((group) => group.archiveId === archiveId);
+    }
+    const name =
+      typeof args.groupName === 'string' ? args.groupName.trim() : '';
+    if (!name) return undefined;
+    return (
+      groups.find((group) => group.name === name) ??
+      groups.find(
+        (group) =>
+          group.name.includes(name) || name.includes(group.name)
+      )
+    );
+  }
+
   private async executeTool(
     name: string,
     args: Record<string, unknown>,
@@ -608,6 +634,125 @@ export class AgentRunner {
               samples: books.slice(0, samples).map((book) => book.title),
             })),
           note: '只读统计；当前客户端没有微信读书分组的写权限，不能直接建组或移书。',
+        };
+      }
+      case 'create_shelf_group': {
+        const name = String(args.name ?? '').trim();
+        if (!name) return { error: 'name 不能为空' };
+        if (name === '归档') {
+          return { error: '「归档」是系统分组，不能新建同名分组' };
+        }
+        let groups = shelfGroups;
+        if (!groups.length) {
+          try {
+            groups = (await this.weread.fetchShelf()).groups ?? [];
+          } catch {
+            // The create call below can still succeed.
+          }
+        }
+        const existing = groups.find((group) => group.name === name);
+        if (existing) {
+          return {
+            error: `分组「${name}」已存在`,
+            archiveId: existing.archiveId,
+            bookCount: existing.bookIds.length,
+          };
+        }
+        const created = await this.weread.createShelfGroup(name);
+        this.shelfChanged = true;
+        return {
+          ok: true,
+          name: created.name,
+          archiveId: created.archiveId ?? null,
+          message: '分组已创建',
+        };
+      }
+      case 'move_books_to_group': {
+        const rawIds = Array.isArray(args.bookIds) ? args.bookIds : [];
+        const bookIds = [
+          ...new Set(
+            rawIds.map((id) => String(id).trim()).filter(Boolean)
+          ),
+        ];
+        if (!bookIds.length) return { error: 'bookIds 不能为空' };
+        if (bookIds.length > 40) {
+          return { error: '一次最多移动 40 本，请分批' };
+        }
+        let groups = shelfGroups;
+        if (!groups.length) {
+          try {
+            groups = (await this.weread.fetchShelf()).groups ?? [];
+          } catch {
+            // Fall through to the missing-group error.
+          }
+        }
+        const groupName =
+          typeof args.groupName === 'string' ? args.groupName.trim() : '';
+        let group = this.findShelfGroup(groups, args);
+        if (!group && args.createIfMissing === true && groupName) {
+          const created = await this.weread.createShelfGroup(groupName);
+          this.shelfChanged = true;
+          const fresh = await this.weread.fetchShelf().catch(() => null);
+          group =
+            fresh?.groups?.find((item) => item.name === groupName) ??
+            (created.archiveId !== undefined
+              ? {
+                  archiveId: created.archiveId,
+                  name: created.name,
+                  bookIds: [],
+                }
+              : undefined);
+        }
+        if (!group) {
+          return {
+            error:
+              '没有找到目标分组；先用 get_shelf_groups 查看，或传 createIfMissing=true 和 groupName',
+          };
+        }
+        if (group.archiveId === 1) {
+          return { error: '「归档」是系统分组，不能移入' };
+        }
+        const result = await this.weread.moveBooksToGroup(
+          group.archiveId,
+          group.name,
+          bookIds
+        );
+        this.shelfChanged = true;
+        return {
+          ok: true,
+          archiveId: group.archiveId,
+          name: group.name,
+          moved: bookIds.length,
+          result,
+        };
+      }
+      case 'delete_shelf_group': {
+        let groups = shelfGroups;
+        if (!groups.length) {
+          try {
+            groups = (await this.weread.fetchShelf()).groups ?? [];
+          } catch {
+            // Fall through to the missing-group error.
+          }
+        }
+        const group = this.findShelfGroup(groups, args);
+        if (!group) return { error: '没有找到目标分组' };
+        if (group.archiveId === 1) {
+          return { error: '「归档」是系统分组，不能删除' };
+        }
+        if (group.bookIds.length && args.force !== true) {
+          return {
+            error: `分组「${group.name}」还有 ${group.bookIds.length} 本书；确认删除请传 force=true，书会保留在书架。`,
+          };
+        }
+        const result = await this.weread.deleteShelfGroup(group.archiveId);
+        this.shelfChanged = true;
+        return {
+          ok: true,
+          archiveId: group.archiveId,
+          name: group.name,
+          bookCount: group.bookIds.length,
+          result,
         };
       }
       case 'search_weread_books': {
@@ -1478,6 +1623,7 @@ export class AgentRunner {
 
   async run(options: AgentRunOptions): Promise<AgentMessage> {
     const { question, detail, settings, apiKey, assistant, onUpdate, onPhase } = options;
+    this.shelfChanged = false;
     const userMessage = detail
       ? `【书籍资料】\n${this.bookContext(detail, settings)}\n\n【读者的问题】\n${question}`
       : this.generalContext(options);
@@ -1489,9 +1635,11 @@ export class AgentRunner {
       try {
         onPhase('thinking');
         const result = await this.runLlm({ ...options, debug, userMessage });
+        if (this.shelfChanged) await options.onShelfChanged?.();
         onPhase('done');
         return result;
       } catch (error) {
+        if (this.shelfChanged) await options.onShelfChanged?.();
         const message = errorMessage(error);
         debug.fallback = 'llm-error';
         debug.error = capForDebug(message, ERROR_LIMIT).text;

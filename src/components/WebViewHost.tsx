@@ -228,6 +228,48 @@ const RUNTIME = `
 true;
 `;
 
+const CLIENT_RUNTIME = `
+(function () {
+  window.__yahClientRequest = function (req) {
+    var body = {};
+    try {
+      if (req.body && typeof req.body === 'object') {
+        for (var key in req.body) body[key] = req.body[key];
+      }
+    } catch (error) {}
+    if (req.auth) {
+      body.vid = req.auth.vid;
+      body.skey = req.auth.skey;
+      if (req.auth.accessToken) body.accessToken = req.auth.accessToken;
+    }
+    body.v = req.v || '10.2.1.87';
+    var method = req.method || 'POST';
+    var init = {
+      method: method,
+      credentials: 'include'
+    };
+    if (method !== 'GET') {
+      init.headers = { 'Content-Type': 'text/plain' };
+      init.body = JSON.stringify(body);
+    }
+    fetch(req.path, init)
+      .then(function (res) {
+        return res.text().then(function (text) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'client-rpc', id: req.id, status: res.status, text: text
+          }));
+        });
+      })
+      .catch(function (error) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'client-error', id: req.id, message: String(error && error.message || error)
+        }));
+      });
+  };
+})();
+true;
+`;
+
 export interface WebViewHostProps {
   onQr: (data: string | null, expired: boolean) => void;
   onLoginUid: (uid: string) => void;
@@ -248,6 +290,13 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
 ) {
   const webview = useRef<any>(null);
   const pending = useRef(new Map<string, Pending>());
+  const clientWebview = useRef<any>(null);
+  const clientPending = useRef(new Map<string, Pending>());
+  const clientReady = useRef(false);
+  const clientSource = useRef({
+    html: '<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>',
+    baseUrl: 'https://i.weread.qq.com',
+  });
   const ready = useRef(false);
   const source = useRef(`${ORIGIN}/robots.txt?t=${Date.now()}`);
   const [uri, setUri] = useState(source.current);
@@ -447,10 +496,53 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
     [settle]
   );
 
+  const clientSettle = useCallback((id: string, ok: boolean, value: any) => {
+    const item = clientPending.current.get(id);
+    if (!item) return;
+    clearTimeout(item.timer);
+    clientPending.current.delete(id);
+    if (ok) item.resolve(value);
+    else item.reject(value instanceof Error ? value : new Error(String(value)));
+  }, []);
+
+  const clientRequest = useCallback(
+    (
+      path: string,
+      body: unknown,
+      auth?: { vid: string; skey: string; accessToken?: string },
+      method: 'GET' | 'POST' = 'POST'
+    ) =>
+      new Promise<BridgeResponse>((resolve, reject) => {
+        if (!clientReady.current || !clientWebview.current) {
+          reject(new BridgeError('微信读书客户端页面还没准备好'));
+          return;
+        }
+        const id = `client-${Date.now()}-${Math.random()
+          .toString(16)
+          .slice(2)}`;
+        const timer = setTimeout(() => {
+          clientPending.current.delete(id);
+          reject(new BridgeError('客户端请求超时'));
+        }, 20_000);
+        clientPending.current.set(id, { resolve, reject, timer });
+        const payload = JSON.stringify({ id, path, body, auth, method })
+          .replace(/\u2028/g, '\\u2028')
+          .replace(/\u2029/g, '\\u2029');
+        clientWebview.current.injectJavaScript(
+          `${CLIENT_RUNTIME}\ntry { window.__yahClientRequest(${payload}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'client-error', id: ${JSON.stringify(
+            id
+          )}, message: String(error && error.message || error) })); } true;`
+        );
+      }),
+    []
+  );
+
+
   useImperativeHandle(
     ref,
     () => ({
       request,
+      clientRequest,
       cookie,
       cookies,
       refreshSession,
@@ -462,7 +554,7 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
       upscaleQr,
       isReady: () => ready.current,
     }),
-    [cookie, cookies, loadLoginPage, loadShelf, refreshLoginQr, refreshSession, reload, request, startLogin, upscaleQr]
+    [clientRequest, cookie, cookies, loadLoginPage, loadShelf, refreshLoginQr, refreshSession, reload, request, startLogin, upscaleQr]
   );
 
 
@@ -474,6 +566,11 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
         item.reject(new BridgeError('页面已关闭'));
       }
       pending.current.clear();
+      for (const item of clientPending.current.values()) {
+        clearTimeout(item.timer);
+        item.reject(new BridgeError('客户端页面已关闭'));
+      }
+      clientPending.current.clear();
     },
     []
   );
@@ -515,6 +612,32 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
         errmsg: payload.errmsg ? String(payload.errmsg) : undefined,
       });
     }
+  };
+
+  const onClientMessage = (event: WebViewMessageEvent) => {
+    let payload: any;
+    try {
+      payload = JSON.parse(event.nativeEvent.data);
+    } catch {
+      return;
+    }
+    if (payload?.type === 'client-rpc') {
+      clientSettle(payload.id, true, {
+        status: Number(payload.status) || 0,
+        text: String(payload.text ?? ''),
+      });
+    } else if (payload?.type === 'client-error') {
+      clientSettle(
+        payload.id,
+        false,
+        new BridgeError(String(payload.message ?? '请求失败'))
+      );
+    }
+  };
+
+  const onClientLoadEnd = () => {
+    clientReady.current = true;
+    clientWebview.current?.injectJavaScript(CLIENT_RUNTIME);
   };
 
   const onLoadEnd = () => {
@@ -562,6 +685,23 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
           ready.current = false;
         }}
       />
+      <WebView
+        ref={clientWebview}
+        source={clientSource.current}
+        style={styles.clientWebview}
+        javaScriptEnabled
+        domStorageEnabled
+        sharedCookiesEnabled
+        thirdPartyCookiesEnabled
+        originWhitelist={['https://*']}
+        injectedJavaScript={CLIENT_RUNTIME}
+        onMessage={onClientMessage}
+        onLoadEnd={onClientLoadEnd}
+        onError={() => {
+          clientReady.current = false;
+        }}
+        setSupportMultipleWindows={false}
+      />
     </View>
   );
 });
@@ -578,6 +718,15 @@ const styles = StyleSheet.create({
   },
   webview: {
     flex: 1,
+    backgroundColor: 'transparent',
+  },
+  clientWebview: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 1,
+    height: 1,
+    opacity: 0.01,
     backgroundColor: 'transparent',
   },
 });

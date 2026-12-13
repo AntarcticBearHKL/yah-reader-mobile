@@ -13,6 +13,12 @@ export interface BridgeResponse {
 
 export interface WebViewHostHandle {
   request(path: string, init?: BridgeRequest): Promise<BridgeResponse>;
+  clientRequest(
+    path: string,
+    body: unknown,
+    auth?: { vid: string; skey: string; accessToken?: string },
+    method?: 'GET' | 'POST'
+  ): Promise<BridgeResponse>;
   cookie(name: string): Promise<string | undefined>;
   cookies(): Promise<Record<string, string>>;
   refreshSession(): Promise<void>;

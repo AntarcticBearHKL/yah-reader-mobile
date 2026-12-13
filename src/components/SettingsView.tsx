@@ -56,6 +56,7 @@ export function SettingsView() {
     relogin,
     customFonts,
     readingSync,
+    clientWriteEnabled,
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -294,6 +295,16 @@ export function SettingsView() {
               style={styles.switch}
             />
           </View>
+          <Pressable
+            onPress={() => router.push('/client-login')}
+            style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}>
+            <QrCode size={17} color={colors.dim} strokeWidth={1.8} />
+            <Text style={styles.rowLabel}>书架写权限</Text>
+            <Text style={styles.rowValue}>
+              {clientWriteEnabled ? '已启用' : '扫码启用'}
+            </Text>
+            <ChevronRight size={15} color={colors.faint} strokeWidth={1.8} />
+          </Pressable>
           <Pressable
             onPress={() => void refreshShelf()}
             style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}>

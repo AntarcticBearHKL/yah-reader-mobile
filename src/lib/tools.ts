@@ -141,6 +141,65 @@ export const TOOL_META: ToolMeta[] = [
     },
   },
   {
+    name: 'create_shelf_group',
+    label: '新建书架分组',
+    description:
+      '在微信读书书架创建一个空分组。name 必填，不能与现有分组重名，不能叫「归档」。创建成功后会刷新书架。需要客户端写权限；失败会返回具体原因。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '新分组名称' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'move_books_to_group',
+    label: '移动书籍到分组',
+    description:
+      '把一批书移动到指定微信读书书架分组。用 archiveId 或 groupName 指定目标组；bookIds 最多 40 本。createIfMissing=true 时目标组不存在会先创建。只移动书，不删除书。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        archiveId: { type: 'number', description: '目标分组 ID；与 groupName 二选一' },
+        groupName: { type: 'string', description: '目标分组名称；与 archiveId 二选一' },
+        bookIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要移动的 bookId 列表，最多 40 本',
+        },
+        createIfMissing: {
+          type: 'boolean',
+          description: '目标分组不存在时是否先创建，默认 false',
+        },
+      },
+      required: ['bookIds'],
+    },
+  },
+  {
+    name: 'delete_shelf_group',
+    label: '删除书架分组',
+    description:
+      '删除微信读书书架分组。removeBooks 固定为 0，书会保留在书架、只解除分组。非空分组必须传 force=true；archiveId=1 的系统「归档」不能删除。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        archiveId: { type: 'number', description: '要删除的分组 ID；与 groupName 二选一' },
+        groupName: { type: 'string', description: '要删除的分组名称；与 archiveId 二选一' },
+        force: {
+          type: 'boolean',
+          description: '分组非空时确认删除，书会保留在书架',
+        },
+      },
+    },
+  },
+  {
     name: 'list_shelf_books',
     label: '书架列表',
     description:

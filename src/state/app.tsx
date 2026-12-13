@@ -279,6 +279,13 @@ interface AppContextValue {
   ask(question: string): Promise<void>;
   startCoReading(): Promise<void>;
   clearChat(): Promise<void>;
+  requestClientQr(): Promise<{ uuid: string; qrDataUrl: string }>;
+  pollClientQr(
+    uuid: string,
+    last?: number
+  ): Promise<{ status: 'waiting' | 'scanned' | 'confirmed'; code?: string }>;
+  exchangeClientLogin(code: string): Promise<void>;
+  clientWriteEnabled: boolean;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -427,6 +434,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const aiCancelRef = useRef(false);
   const [agent, setAgentState] = useState<AgentState>(EMPTY_AGENT);
   const [agentOpen, setAgentOpen] = useState(false);
+  const [clientWriteEnabled, setClientWriteEnabled] = useState(false);
   const [customFonts, setCustomFontsState] = useState<CustomFont[]>([]);
   const [readingSync, setReadingSync] = useState<{
     state: 'idle' | 'syncing' | 'ok' | 'error';
@@ -489,6 +497,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     []
   ) as WereadClient;
   const runner = useMemo(() => new AgentRunner(weread), [weread]);
+
+  useEffect(() => {
+    void weread
+      .hasClientAuth()
+      .then(setClientWriteEnabled)
+      .catch(() => undefined);
+  }, [weread]);
 
   const shelfLoadingRef = useRef(false);
   const shelfGenerationRef = useRef(0);
@@ -2311,6 +2326,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           onUsage: async (usage) => {
             await recordUsage('chat', bookId ?? 'global', usage);
           },
+          onShelfChanged: () => loadShelf(true, true),
         });
         setAgent((previous) => {
           const messages = mergeMessage(previous.messages, final);
@@ -2331,7 +2347,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
     },
-    [loadBook, runner, setAgent, recordUsage]
+    [loadBook, loadShelf, runner, setAgent, recordUsage]
   );
 
   const startCoReading = useCallback(
@@ -2345,6 +2361,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await dbDelete(bookId ? `messages:${bookId}` : CHAT_MESSAGES_KEY);
     setAgent((previous) => ({ ...previous, messages: [] }));
   }, [setAgent]);
+
+  const requestClientQr = useCallback(
+    () => weread.requestClientQr(),
+    [weread]
+  );
+  const pollClientQr = useCallback(
+    (uuid: string, last?: number) => weread.pollClientQr(uuid, last),
+    [weread]
+  );
+  const exchangeClientLogin = useCallback(
+    async (code: string) => {
+      await weread.exchangeClientLogin(code);
+      setClientWriteEnabled(true);
+    },
+    [weread]
+  );
 
   const settingsValue = useMemo(
     () => settingsView(settings, Boolean(wereadKey), Boolean(llmKey)),
@@ -2429,6 +2461,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ask,
       startCoReading,
       clearChat,
+      requestClientQr,
+      pollClientQr,
+      exchangeClientLogin,
+      clientWriteEnabled,
     }),
     [
       agent,
@@ -2447,6 +2483,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       clearChat,
       clearLlmKey,
       closeAgent,
+      clientWriteEnabled,
+      exchangeClientLogin,
+      pollClientQr,
+      requestClientQr,
       customFonts,
       detail,
       detailLoading,
