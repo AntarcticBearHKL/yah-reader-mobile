@@ -508,7 +508,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const cached = shelfRef.current ?? (await dbGet<ShelfSnapshot>('shelf'));
           if (cached) {
             setShelf(cached);
-            if (Date.now() - cached.syncedAt < 5 * 60_000) return;
+            if (
+              Date.now() - cached.syncedAt < 5 * 60_000 &&
+              cached.groups !== undefined
+            ) {
+              return;
+            }
           }
         }
         let lastError: unknown;

@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
-  FlatList,
   Pressable,
+  SectionList,
   StyleSheet,
   Text,
   TextInput,
@@ -20,6 +20,11 @@ import { isReading } from '@/lib/format';
 import { colors, fonts, spacing } from '@/lib/theme';
 import { useApp } from '@/state/app';
 import type { Book } from '@/types';
+
+type ShelfSection = {
+  title?: string;
+  data: Book[];
+};
 
 export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   const { shelf, loadingShelf, loadBook, searchOpen, setSearchOpen } = useApp();
@@ -45,10 +50,49 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
       .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0));
   }, [books, mode, query]);
 
-  // The shelf is a ten-book surface. The complete library is only exposed by
-  // the search state, so the first screen stays calm even for large shelves.
-  const data =
-    mode === 'shelf' && !searchOpen ? allBooks.slice(0, 10) : allBooks;
+  const groupedSections = useMemo<ShelfSection[] | null>(() => {
+    if (mode !== 'shelf' || searchOpen) return null;
+    const groups = shelf?.groups;
+    if (!groups?.length) return null;
+    const byId = new Map(allBooks.map((book) => [book.bookId, book]));
+    const seen = new Set<string>();
+    const ordered = groups
+      .map((group, index) => ({ group, index }))
+      .sort((a, b) => {
+        const aSystem = a.group.archiveId === 1 ? 1 : 0;
+        const bSystem = b.group.archiveId === 1 ? 1 : 0;
+        return aSystem - bSystem || a.index - b.index;
+      })
+      .map((entry) => entry.group);
+    const sections: ShelfSection[] = [];
+    for (const group of ordered) {
+      const groupBooks = group.bookIds
+        .map((bookId) => byId.get(bookId))
+        .filter((book): book is Book => Boolean(book))
+        .filter((book) => !seen.has(book.bookId))
+        .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0));
+      if (!groupBooks.length) continue;
+      for (const book of groupBooks) seen.add(book.bookId);
+      sections.push({ title: group.name, data: groupBooks });
+    }
+    const leftovers = allBooks.filter((book) => !seen.has(book.bookId));
+    if (leftovers.length) {
+      sections.push({ title: '未分组', data: leftovers });
+    }
+    return sections.length ? sections : null;
+  }, [allBooks, mode, searchOpen, shelf?.groups]);
+
+  // With groups, the whole shelf is shown under its WeRead group names. The
+  // old ten-book surface remains the fallback when no group data is available.
+  const flatData =
+    mode === 'shelf' && !searchOpen && !groupedSections
+      ? allBooks.slice(0, 10)
+      : allBooks;
+  const sections: ShelfSection[] = groupedSections ?? [{ data: flatData }];
+  const bookCount = sections.reduce(
+    (sum, section) => sum + section.data.length,
+    0
+  );
 
   const openBook = (book: Book) => {
     // Start fetching immediately; the detail page shows the cover immediately.
@@ -115,8 +159,8 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     <View style={styles.root}>
       <BlurTargetView ref={blurTarget} collapsable={false} style={styles.fill}>
         {searchHeader}
-        <FlatList
-          data={data}
+        <SectionList<Book, ShelfSection>
+          sections={sections}
           keyExtractor={(item) => item.bookId}
           renderItem={({ item }) => (
             <Pressable
@@ -128,12 +172,21 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               </Text>
             </Pressable>
           )}
+          renderSectionHeader={({ section }) =>
+            section.title ? (
+              <View style={styles.groupHeader}>
+                <Text style={styles.groupName}>{section.title}</Text>
+                <Text style={styles.groupCount}>{section.data.length}</Text>
+              </View>
+            ) : null
+          }
+          stickySectionHeadersEnabled={false}
           contentContainerStyle={[
             styles.list,
             {
               paddingTop: searchOpen ? 2 : insets.top + 10,
               paddingBottom: 132 + insets.bottom,
-              flexGrow: data.length ? 0 : 1,
+              flexGrow: bookCount ? 0 : 1,
             },
           ]}
           showsVerticalScrollIndicator={false}
@@ -146,9 +199,13 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
           onScrollEndDrag={onScrollEndDrag}
           ListEmptyComponent={<EmptyMark />}
           ListFooterComponent={
-            mode === 'shelf' && !searchOpen && allBooks.length > 10 ? (
+            mode === 'shelf' &&
+            !searchOpen &&
+            (groupedSections || allBooks.length > 10) ? (
               <Text style={styles.shelfHint}>
-                最近 10 本 · 共 {allBooks.length} 本，搜索查看全部
+                {groupedSections
+                  ? `共 ${allBooks.length} 本 · 下拉搜索`
+                  : `最近 10 本 · 共 ${allBooks.length} 本，搜索查看全部`}
               </Text>
             ) : undefined
           }
@@ -207,6 +264,24 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 15,
     lineHeight: 22,
+  },
+  groupHeader: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+    paddingTop: 18,
+    paddingBottom: 4,
+  },
+  groupName: {
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+    fontSize: 11,
+    letterSpacing: 1.2,
+  },
+  groupCount: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9,
   },
   pressed: {
     opacity: 0.55,
