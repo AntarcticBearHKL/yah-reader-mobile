@@ -630,31 +630,37 @@ export class WereadClient {
     const books = arr(raw.books).map(mapBook).filter((book) => book.bookId);
     const albums = arr(raw.albums);
     const mpCount = raw.mp && Object.keys(rec(raw.mp)).length > 0 ? 1 : 0;
-    const groups = arr(
-      raw.archive ?? raw.archives ?? raw.bookLists ?? raw.groups
-    )
-      .map((item): ShelfGroup | null => {
-        const entry = rec(item);
-        const archiveId =
-          num(entry.archiveId) ??
-          num(entry.bookListId) ??
-          num(entry.groupId) ??
-          num(entry.id);
-        const name = str(entry.name) ?? str(entry.title);
-        if (archiveId === undefined || !name) return null;
-        return {
-          archiveId,
-          name,
-          bookIds: arr(entry.bookIds ?? entry.books)
-            .map((book) =>
-              typeof book === 'object'
-                ? str(rec(book).bookId)
-                : str(book)
-            )
-            .filter((bookId): bookId is string => Boolean(bookId)),
-        };
-      })
-      .filter((group): group is ShelfGroup => Boolean(group));
+    // WeRead has used several container names for shelf groups over time, and
+    // more than one can be present in the same payload. Merge them instead of
+    // stopping at the first non-empty field.
+    const groupEntries = [
+      ...arr(raw.archive),
+      ...arr(raw.archives),
+      ...arr(raw.bookLists),
+      ...arr(raw.groups),
+    ];
+    const groupIds = new Set<number>();
+    const groups: ShelfGroup[] = [];
+    for (const item of groupEntries) {
+      const entry = rec(item);
+      const archiveId =
+        num(entry.archiveId) ??
+        num(entry.bookListId) ??
+        num(entry.groupId) ??
+        num(entry.id);
+      const name = str(entry.name) ?? str(entry.title);
+      if (archiveId === undefined || !name || groupIds.has(archiveId)) continue;
+      groupIds.add(archiveId);
+      groups.push({
+        archiveId,
+        name,
+        bookIds: arr(entry.bookIds ?? entry.books)
+          .map((book) =>
+            typeof book === 'object' ? str(rec(book).bookId) : str(book)
+          )
+          .filter((bookId): bookId is string => Boolean(bookId)),
+      });
+    }
     // Notebook counts are not needed for the home shelf (cover + title only).
     // Fetching them here blocked the first shelf paint for a long time.
     return {
