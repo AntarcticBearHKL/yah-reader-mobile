@@ -285,6 +285,7 @@ interface AppContextValue {
     last?: number
   ): Promise<{ status: 'waiting' | 'scanned' | 'confirmed'; code?: string }>;
   exchangeClientLogin(code: string): Promise<void>;
+  completeClientLogin(): Promise<boolean>;
   clientWriteEnabled: boolean;
 }
 
@@ -690,6 +691,52 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     finishRef.current = finishLogin;
   }, [finishLogin]);
+
+  const completeClientLogin = useCallback(async (): Promise<boolean> => {
+    const auth = await weread.getClientAuth();
+    if (!auth) return false;
+    const expires = new Date(Date.now() + 30 * 24 * 3600_000).toISOString();
+    const cookies: Array<{ name: string; value: string; httpOnly: boolean }> = [
+      { name: 'wr_vid', value: auth.vid, httpOnly: false },
+      {
+        name: 'wr_skey',
+        value: auth.accessToken ?? auth.skey,
+        httpOnly: true,
+      },
+    ];
+    if (auth.refreshToken) {
+      cookies.push({
+        name: 'wr_rt',
+        value: encodeURIComponent(auth.refreshToken),
+        httpOnly: true,
+      });
+    }
+    for (const cookie of cookies) {
+      await CookieManager.set(COOKIE_URL, {
+        name: cookie.name,
+        value: cookie.value,
+        domain: '.weread.qq.com',
+        path: '/',
+        secure: true,
+        httpOnly: cookie.httpOnly,
+        expires,
+      }).catch(() => undefined);
+    }
+    await CookieManager.flush().catch(() => undefined);
+    try {
+      await weread.fetchShelf();
+    } catch {
+      await Promise.all(
+        ['wr_vid', 'wr_skey', 'wr_rt'].map((name) =>
+          CookieManager.clearByName(COOKIE_URL, name).catch(() => undefined)
+        )
+      );
+      await CookieManager.flush().catch(() => undefined);
+      return false;
+    }
+    await finishLogin();
+    return true;
+  }, [finishLogin, weread]);
 
   const startQrLogin = useCallback(async (options?: { resume?: boolean }): Promise<string | undefined> => {
     const host = hostRef.current;
@@ -1392,6 +1439,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setLoginState('idle');
     setLoginError(undefined);
     await CookieManager.clearAll().catch(() => undefined);
+    await weread.clearClientAuth().catch(() => undefined);
+    setClientWriteEnabled(false);
     await SecureStore.deleteItemAsync(WEREAD_KEY).catch(() => undefined);
     wereadKeyRef.current = undefined;
     setWereadKey(undefined);
@@ -1434,8 +1483,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setChecking(false);
     bootstrappedRef.current = true;
     webLoginActiveRef.current = false;
-    startWebLogin(true);
-  }, [setAgent, setDetail, setNotebooks, setShelf, setStatus, startWebLogin]);
+  }, [setAgent, setDetail, setNotebooks, setShelf, setStatus, weread]);
 
   const loadBook = useCallback(
     (bookId: string, force = false, full = false): Promise<BookDetail | null> => {
@@ -2464,6 +2512,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       requestClientQr,
       pollClientQr,
       exchangeClientLogin,
+      completeClientLogin,
       clientWriteEnabled,
     }),
     [
@@ -2484,6 +2533,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       clearLlmKey,
       closeAgent,
       clientWriteEnabled,
+      completeClientLogin,
       exchangeClientLogin,
       pollClientQr,
       requestClientQr,

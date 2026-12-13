@@ -930,7 +930,7 @@ export class WereadClient {
     }
   }
 
-  async exchangeClientLogin(code: string): Promise<void> {
+  async exchangeClientLogin(code: string): Promise<ClientAuth> {
     const bridge = this.handle();
     const deviceId = await this.clientDeviceId();
     const timestamp = Date.now();
@@ -998,6 +998,26 @@ export class WereadClient {
     this.clientAuthCache = auth;
     this.clientAuthSource = 'client-qr';
     this.clientLoginError = '';
+    return auth;
+  }
+
+  async getClientAuth(): Promise<ClientAuth | null> {
+    if (this.clientAuthCache) return this.clientAuthCache;
+    const stored = await this.loadStoredClientAuth();
+    if (stored) this.clientAuthCache = stored;
+    return stored;
+  }
+
+  async clearClientAuth(): Promise<void> {
+    this.clientAuthCache = null;
+    this.clientAuthPromise = null;
+    this.clientAuthSource = '';
+    this.clientLoginError = '';
+    try {
+      await SecureStore.deleteItemAsync(CLIENT_AUTH_STORE);
+    } catch {
+      // Ignore.
+    }
   }
 
   private async clientPost(path: string, body: unknown): Promise<any> {

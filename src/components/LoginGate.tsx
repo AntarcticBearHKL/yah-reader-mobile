@@ -43,17 +43,37 @@ export function LoginGate() {
     checkSessionLogin,
     submitLoginOtp,
     logLogin,
+    requestClientQr,
+    pollClientQr,
+    exchangeClientLogin,
+    completeClientLogin,
+    clientWriteEnabled,
   } = useApp();
   const insets = useSafeAreaInsets();
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [otp, setOtp] = useState('');
   const [localError, setLocalError] = useState<string | undefined>(undefined);
+  const [clientQr, setClientQr] = useState('');
+  const [clientUuid, setClientUuid] = useState('');
+  const [clientPhase, setClientPhase] = useState<
+    'idle' | 'loading' | 'waiting' | 'scanned' | 'error'
+  >('idle');
+  const [clientError, setClientError] = useState('');
+  const [useWeb, setUseWeb] = useState(false);
   const savingRef = useRef(false);
+  const gateAlive = useRef(true);
   const pendingDownloadRef = useRef(false);
   const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const debugRef = useRef<any>(null);
   const qrRef = useRef<any>(null);
+
+  useEffect(() => {
+    gateAlive.current = true;
+    return () => {
+      gateAlive.current = false;
+    };
+  }, []);
 
   const saveQr = async (data: string) => {
     if (savingRef.current) return;
@@ -125,10 +145,114 @@ export function LoginGate() {
     }
   };
 
+  const startClientQr = async (attempt = 0) => {
+    setClientPhase('loading');
+    setClientQr('');
+    setClientUuid('');
+    setClientError('');
+    try {
+      const result = await requestClientQr();
+      setClientUuid(result.uuid);
+      setClientQr(result.qrDataUrl);
+      setClientPhase('waiting');
+      logLogin('客户端二维码已生成');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        attempt < 20 &&
+        (message.includes('准备好') || message.includes('还没'))
+      ) {
+        setTimeout(() => {
+          if (gateAlive.current) void startClientQr(attempt + 1);
+        }, 700);
+        return;
+      }
+      setClientPhase('error');
+      setClientError(message);
+      logLogin(`客户端二维码失败：${message}`);
+    }
+  };
+
+  // The client login is the primary path: it grants shelf writes and tries to
+  // seed the web session. If the client token cannot read the web shelf, the
+  // gate falls back to the old web QR flow for reading.
+  useEffect(() => {
+    if (!showLogin) return;
+    if (clientWriteEnabled) {
+      setUseWeb(true);
+      return;
+    }
+    setUseWeb(false);
+    void startClientQr();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showLogin, clientWriteEnabled]);
+
+  useEffect(() => {
+    if (!showLogin || useWeb || !clientUuid || clientPhase === 'error') return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const result = await pollClientQr(clientUuid);
+        if (cancelled) return;
+        if (result.status === 'confirmed' && result.code) {
+          setClientPhase('scanned');
+          await exchangeClientLogin(result.code);
+          const ok = await completeClientLogin();
+          if (!ok) {
+            setUseWeb(true);
+            setClientPhase('idle');
+            logLogin('客户端登录成功，但阅读会话需要网页二维码');
+            await refreshQr();
+          }
+          return;
+        }
+        if (result.status === 'scanned') {
+          setClientPhase('scanned');
+        } else {
+          setClientPhase('waiting');
+        }
+      } catch (error) {
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes('过期') || message.includes('取消')) {
+          setClientPhase('error');
+          setClientError(message);
+          return;
+        }
+        setClientError(message);
+      }
+      if (!cancelled) timer = setTimeout(poll, 800);
+    };
+    timer = setTimeout(poll, 400);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [
+    clientPhase,
+    clientUuid,
+    completeClientLogin,
+    exchangeClientLogin,
+    pollClientQr,
+    refreshQr,
+    showLogin,
+    useWeb,
+  ]);
+
+
   // Download means: generate a brand-new QR first, show it, then save that
   // exact image and jump to WeChat. The 60s lifetime starts at this tap.
   const download = async () => {
     if (savingRef.current || pendingDownloadRef.current) return;
+    if (!useWeb) {
+      if (!clientQr) {
+        await startClientQr();
+        return;
+      }
+      await saveQr(clientQr);
+      return;
+    }
     pendingDownloadRef.current = true;
     setSaving(true);
     setLocalError(undefined);
@@ -161,25 +285,40 @@ export function LoginGate() {
     []
   );
 
+  const clientMode = !useWeb;
+  const displayQr = clientMode ? clientQr || null : qrData;
   const statusText = loginBusy
     ? '正在完成登录…'
-    : loginState === 'loading'
-      ? '正在生成新二维码…'
-      : loginState === 'waiting'
-        ? webLoginDetected
-          ? '微信已确认，点击下面按钮完成登录'
-          : '用微信扫码，扫完回到这里'
-        : loginState === 'otp'
-          ? '输入微信里显示的验证码'
-          : loginState === 'expired'
-            ? '二维码已失效，点刷新重新获取'
-            : loginState === 'error'
-              ? (loginError ?? '获取二维码失败')
-              : '点刷新或下载，生成一张新二维码';
+    : clientMode
+      ? clientPhase === 'loading'
+        ? '正在生成客户端二维码…'
+        : clientPhase === 'waiting'
+          ? '用微信扫码，扫完自动确认'
+          : clientPhase === 'scanned'
+            ? '已扫码，请在微信里确认'
+            : clientPhase === 'error'
+              ? clientError || '客户端二维码获取失败'
+              : '客户端登录'
+      : loginState === 'loading'
+        ? '正在生成新二维码…'
+        : loginState === 'waiting'
+          ? webLoginDetected
+            ? '微信已确认，点击下面按钮完成登录'
+            : '用微信扫码，扫完回到这里'
+          : loginState === 'otp'
+            ? '输入微信里显示的验证码'
+            : loginState === 'expired'
+              ? '二维码已失效，点刷新重新获取'
+              : loginState === 'error'
+                ? (loginError ?? '获取二维码失败')
+                : '点刷新或下载，生成一张新二维码';
 
-  const message = localError ?? loginError;
-  const showQr = Boolean(qrData) && !qrExpired;
-  const hasQrAttempt = loginState !== 'idle' || Boolean(qrData);
+  const message = clientMode ? clientError : localError ?? loginError;
+  const showQr =
+    Boolean(displayQr) && (clientMode ? clientPhase !== 'error' : !qrExpired);
+  const hasQrAttempt = clientMode
+    ? Boolean(clientQr)
+    : loginState !== 'idle' || Boolean(qrData);
 
   return (
     <Modal
@@ -217,15 +356,15 @@ export function LoginGate() {
           <View style={styles.qrCard}>
             {showQr ? (
               <View style={styles.qrInner}>
-                {qrData?.startsWith('data:') ? (
+                {displayQr?.startsWith('data:') ? (
                   <Image
-                    source={{ uri: qrData }}
+                    source={{ uri: displayQr }}
                     style={styles.qrImage}
                     contentFit="contain"
                   />
                 ) : (
                   <QRCode
-                    value={qrData ?? ''}
+                    value={displayQr ?? ''}
                     size={224}
                     color="#2b211a"
                     backgroundColor="#ffffff"
@@ -238,11 +377,35 @@ export function LoginGate() {
               </View>
             ) : (
               <Pressable
-                onPress={() => void refreshQr()}
-                disabled={saving || loginState === 'loading'}
+                onPress={() =>
+                  void (clientMode ? startClientQr() : refreshQr())
+                }
+                disabled={
+                  saving ||
+                  (clientMode
+                    ? clientPhase === 'loading'
+                    : loginState === 'loading')
+                }
                 style={styles.wait}>
-                {saving || loginState === 'loading' ? (
+                {saving ||
+                (clientMode
+                  ? clientPhase === 'loading'
+                  : loginState === 'loading') ? (
                   <ActivityIndicator color={colors.accent} size="small" />
+                ) : clientMode ? (
+                  clientPhase === 'error' ? (
+                    <>
+                      <RefreshCw color={colors.accentDeep} size={24} />
+                      <Text style={styles.waitText}>客户端二维码失败</Text>
+                      <Text style={styles.waitSub}>点这里重试</Text>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw color={colors.accentDeep} size={24} />
+                      <Text style={styles.waitText}>点这里获取客户端二维码</Text>
+                      <Text style={styles.waitSub}>或点下载，保存并打开微信</Text>
+                    </>
+                  )
                 ) : qrExpired ? (
                   <>
                     <RefreshCw color={colors.accentDeep} size={24} />
@@ -276,9 +439,15 @@ export function LoginGate() {
             {message ?? statusText}
           </Text>
 
-          {showQr ? <Text style={styles.validHint}>约 60 秒内有效，失效后点刷新</Text> : null}
+          {showQr ? (
+            <Text style={styles.validHint}>
+              {clientMode
+                ? '客户端二维码约 5 分钟内有效，失效后点刷新'
+                : '约 60 秒内有效，失效后点刷新'}
+            </Text>
+          ) : null}
 
-          {hasQrAttempt ? (
+          {!clientMode && hasQrAttempt ? (
             <Pressable
               onPress={() =>
                 void (loginMode === 'web'
@@ -337,12 +506,35 @@ export function LoginGate() {
             )}
             <IconButton
               icon={RefreshCw}
-              onPress={() => void refreshQr()}
-              disabled={saving || loginState === 'loading'}
+              onPress={() =>
+                void (clientMode ? startClientQr() : refreshQr())
+              }
+              disabled={
+                saving ||
+                (clientMode
+                  ? clientPhase === 'loading'
+                  : loginState === 'loading')
+              }
               color={colors.accentDeep}
               size={19}
             />
           </View>
+
+          {clientMode ? (
+            <Pressable
+              onPress={() => {
+                setUseWeb(true);
+                void refreshQr();
+              }}
+              style={({ pressed }) => [
+                styles.webLink,
+                pressed ? styles.pressed : null,
+              ]}>
+              <Text style={styles.webLinkText}>
+                只用网页登录阅读（不启用书架写权限）
+              </Text>
+            </Pressable>
+          ) : null}
 
           {loginDebug.length ? (
             <View style={styles.debugBox}>
@@ -562,6 +754,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  webLink: {
+    marginTop: 14,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  webLinkText: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 10.5,
+    letterSpacing: 0.2,
+    textAlign: 'center',
   },
   actionSlot: {
     width: 44,
