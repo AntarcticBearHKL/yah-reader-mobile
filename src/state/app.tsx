@@ -536,7 +536,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         let lastError: unknown;
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
-            const next = await weread.fetchShelf();
+            const next = await weread.fetchShelfBest();
             if (generation !== shelfGenerationRef.current) return;
             setShelf(next);
             await dbSet('shelf', next);
@@ -2377,6 +2377,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             await recordUsage('chat', bookId ?? 'global', usage);
           },
           onShelfChanged: () => loadShelf(true, true),
+          clientWriteEnabled,
         });
         setAgent((previous) => {
           const messages = mergeMessage(previous.messages, final);
@@ -2397,7 +2398,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
     },
-    [loadBook, loadShelf, runner, setAgent, recordUsage]
+    [clientWriteEnabled, loadBook, loadShelf, runner, setAgent, recordUsage]
   );
 
   const startCoReading = useCallback(

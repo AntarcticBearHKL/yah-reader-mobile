@@ -1110,6 +1110,10 @@ export class WereadClient {
     // The web shelf endpoint is the one the official page uses; it answers
     // immediately with cookies. The agent gateway could take 45s to time out.
     const raw = await this.webGet('/web/shelf/sync');
+    return this.mapShelf(raw);
+  }
+
+  private mapShelf(raw: any): ShelfSnapshot {
     const books = arr(raw.books).map(mapBook).filter((book) => book.bookId);
     const albums = arr(raw.albums);
     const mpCount = raw.mp && Object.keys(rec(raw.mp)).length > 0 ? 1 : 0;
@@ -1154,6 +1158,56 @@ export class WereadClient {
     };
   }
 
+  async fetchClientShelf(): Promise<ShelfSnapshot> {
+    const auth = await this.clientAuth();
+    const query = [
+      'userFlag=0',
+      'synckey=',
+      'teenmode=0',
+      'album=1',
+      `vid=${encodeURIComponent(auth.vid)}`,
+      `skey=${encodeURIComponent(auth.skey)}`,
+      ...(auth.accessToken
+        ? [`accessToken=${encodeURIComponent(auth.accessToken)}`]
+        : []),
+      'v=10.2.1.87',
+    ].join('&');
+    const response = await this.handle().clientRequest(
+      `/shelf/sync?${query}`,
+      undefined,
+      undefined,
+      'GET'
+    );
+    if (response.status < 200 || response.status >= 400) {
+      throw new WereadError(`微信读书客户端书架 HTTP ${response.status}`);
+    }
+    let payload: any = null;
+    try {
+      payload = JSON.parse(response.text);
+    } catch {
+      payload = null;
+    }
+    const code = num(payload?.errcode) ?? num(payload?.errCode);
+    if (code !== undefined && code !== 0) {
+      const message = str(payload?.errmsg) ?? str(payload?.errMsg);
+      throw new WereadError(
+        `微信读书客户端书架错误 ${code}${message ? `：${message}` : ''}`
+      );
+    }
+    return this.mapShelf(rec(payload?.data ?? payload));
+  }
+
+  async fetchShelfBest(): Promise<ShelfSnapshot> {
+    if (await this.hasClientAuth()) {
+      try {
+        return await this.fetchClientShelf();
+      } catch {
+        // Fall back to the web shelf when the client token cannot read.
+      }
+    }
+    return this.fetchShelf();
+  }
+
   async createShelfGroup(
     name: string
   ): Promise<{ name: string; archiveId?: number }> {
@@ -1168,7 +1222,7 @@ export class WereadClient {
     const raw = rec(payload?.data ?? payload);
     let archiveId = num(raw.archiveId) ?? num(raw.archive?.archiveId);
     try {
-      const shelf = await this.fetchShelf();
+      const shelf = await this.fetchClientShelf();
       const group = shelf.groups?.find((item) => item.name === clean);
       archiveId = group?.archiveId ?? archiveId;
     } catch {

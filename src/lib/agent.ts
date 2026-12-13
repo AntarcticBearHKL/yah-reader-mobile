@@ -130,6 +130,7 @@ export interface AgentRunOptions {
   onPhase: (phase: 'thinking' | 'tools' | 'writing' | 'done' | 'error') => void;
   onUsage?: (usage: unknown) => void | Promise<void>;
   onShelfChanged?: () => void | Promise<void>;
+  clientWriteEnabled?: boolean;
 }
 
 interface AgentRunInternal extends AgentRunOptions {
@@ -308,6 +309,13 @@ export class AgentRunner {
         );
       }
     }
+    lines.push('');
+    lines.push('【书架写权限】');
+    lines.push(
+      options.clientWriteEnabled
+        ? '已启用。可以直接调用 create_shelf_group、move_books_to_group、delete_shelf_group，不要再说没有写权限。'
+        : '未启用。读者要建组/移书/删组时，先让他到「我的 → 书架写权限」扫码启用，再调用写工具。'
+    );
     lines.push('');
     lines.push('【对话方式】');
     lines.push(
@@ -526,14 +534,12 @@ export class AgentRunner {
       case 'get_shelf_groups': {
         let groups = shelfGroups;
         let groupBooks = shelf;
-        if (!groups.length) {
-          try {
-            const fresh = await this.weread.fetchShelf();
-            groups = fresh.groups ?? [];
-            if (!groupBooks.length) groupBooks = fresh.books;
-          } catch {
-            // Fall through with whatever the app already has.
-          }
+        try {
+          const fresh = await this.weread.fetchShelfBest();
+          groups = fresh.groups ?? [];
+          groupBooks = fresh.books;
+        } catch {
+          // Fall through with whatever the app already has.
         }
         const archiveRaw = args.archiveId;
         const archiveId =
@@ -679,12 +685,10 @@ export class AgentRunner {
           return { error: '一次最多移动 40 本，请分批' };
         }
         let groups = shelfGroups;
-        if (!groups.length) {
-          try {
-            groups = (await this.weread.fetchShelf()).groups ?? [];
-          } catch {
-            // Fall through to the missing-group error.
-          }
+        try {
+          groups = (await this.weread.fetchShelfBest()).groups ?? [];
+        } catch {
+          // Fall through to the missing-group error.
         }
         const groupName =
           typeof args.groupName === 'string' ? args.groupName.trim() : '';
@@ -692,7 +696,9 @@ export class AgentRunner {
         if (!group && args.createIfMissing === true && groupName) {
           const created = await this.weread.createShelfGroup(groupName);
           this.shelfChanged = true;
-          const fresh = await this.weread.fetchShelf().catch(() => null);
+          const fresh = await this.weread
+            .fetchShelfBest()
+            .catch(() => null);
           group =
             fresh?.groups?.find((item) => item.name === groupName) ??
             (created.archiveId !== undefined
@@ -728,15 +734,34 @@ export class AgentRunner {
       }
       case 'delete_shelf_group': {
         let groups = shelfGroups;
-        if (!groups.length) {
-          try {
-            groups = (await this.weread.fetchShelf()).groups ?? [];
-          } catch {
-            // Fall through to the missing-group error.
-          }
+        try {
+          groups = (await this.weread.fetchShelfBest()).groups ?? [];
+        } catch {
+          // Fall through to the missing-group error.
         }
         const group = this.findShelfGroup(groups, args);
-        if (!group) return { error: '没有找到目标分组' };
+        if (!group) {
+          const rawId = args.archiveId;
+          const archiveId =
+            rawId === undefined || rawId === null ? undefined : Number(rawId);
+          if (
+            archiveId !== undefined &&
+            Number.isFinite(archiveId) &&
+            args.force === true
+          ) {
+            const result = await this.weread.deleteShelfGroup(archiveId);
+            this.shelfChanged = true;
+            return {
+              ok: true,
+              archiveId,
+              name:
+                typeof args.groupName === 'string' ? args.groupName : '',
+              bookCount: null,
+              result,
+            };
+          }
+          return { error: '没有找到目标分组' };
+        }
         if (group.archiveId === 1) {
           return { error: '「归档」是系统分组，不能删除' };
         }
@@ -1624,8 +1649,11 @@ export class AgentRunner {
   async run(options: AgentRunOptions): Promise<AgentMessage> {
     const { question, detail, settings, apiKey, assistant, onUpdate, onPhase } = options;
     this.shelfChanged = false;
+    const permission = options.clientWriteEnabled
+      ? '【书架写权限】已启用，可以直接调用书架写工具。'
+      : '【书架写权限】未启用，写书架前先让读者到「我的 → 书架写权限」扫码。';
     const userMessage = detail
-      ? `【书籍资料】\n${this.bookContext(detail, settings)}\n\n【读者的问题】\n${question}`
+      ? `【书籍资料】\n${this.bookContext(detail, settings)}\n\n${permission}\n\n【读者的问题】\n${question}`
       : this.generalContext(options);
     const debug = this.createDebug(settings, userMessage);
     assistant.debug = debug;
