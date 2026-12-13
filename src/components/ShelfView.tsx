@@ -1,8 +1,9 @@
 import { BlurTargetView } from 'expo-blur';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { ChevronRight, Search, X } from 'lucide-react-native';
+import { ChevronRight, RefreshCw, Search, X } from 'lucide-react-native';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   Pressable,
   ScrollView,
@@ -77,7 +78,8 @@ function GroupCard({
 }
 
 export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
-  const { shelf, loadingShelf, loadBook, searchOpen, setSearchOpen } = useApp();
+  const { shelf, loadingShelf, loadBook, searchOpen, setSearchOpen, refreshShelf } =
+    useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -351,6 +353,28 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                 ))}
               </View>
             )}
+
+            <Pressable
+              onPress={() => void refreshShelf()}
+              disabled={loadingShelf}
+              style={({ pressed }) => [
+                styles.refreshButton,
+                pressed ? styles.pressed : null,
+                loadingShelf ? styles.refreshButtonBusy : null,
+              ]}>
+              {loadingShelf ? (
+                <ActivityIndicator size="small" color={colors.accentDeep} />
+              ) : (
+                <RefreshCw
+                  size={14}
+                  color={colors.accentDeep}
+                  strokeWidth={1.8}
+                />
+              )}
+              <Text style={styles.refreshText}>
+                {loadingShelf ? '正在刷新…' : '刷新书架'}
+              </Text>
+            </Pressable>
           </ScrollView>
         )}
       </BlurTargetView>
@@ -539,6 +563,28 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 10,
     letterSpacing: 0.3,
+  },
+  refreshButton: {
+    alignSelf: 'center',
+    marginTop: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+    backgroundColor: colors.panel,
+  },
+  refreshButtonBusy: {
+    opacity: 0.7,
+  },
+  refreshText: {
+    color: colors.dim,
+    fontFamily: fonts.regular,
+    fontSize: 10.5,
+    letterSpacing: 0.2,
   },
   fallback: {
     gap: 0,
