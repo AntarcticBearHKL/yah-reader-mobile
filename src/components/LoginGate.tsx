@@ -63,6 +63,7 @@ export function LoginGate() {
   const [useWeb, setUseWeb] = useState(false);
   const savingRef = useRef(false);
   const gateAlive = useRef(true);
+  const autoCheckedRef = useRef(false);
   const pendingDownloadRef = useRef(false);
   const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const debugRef = useRef<any>(null);
@@ -239,6 +240,22 @@ export function LoginGate() {
     showLogin,
     useWeb,
   ]);
+
+
+  // When the official page reports a confirmed login, complete it automatically.
+  // The manual check button stays as a fallback if the cookie write is slow.
+  useEffect(() => {
+    if (!showLogin || !webLoginDetected) {
+      autoCheckedRef.current = false;
+      return;
+    }
+    if (autoCheckedRef.current) return;
+    autoCheckedRef.current = true;
+    const timer = setTimeout(() => {
+      if (gateAlive.current) void checkWebLogin();
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [checkWebLogin, showLogin, webLoginDetected]);
 
 
   // Download means: generate a brand-new QR first, show it, then save that
@@ -447,14 +464,16 @@ export function LoginGate() {
             </Text>
           ) : null}
 
-          {!clientMode && hasQrAttempt ? (
+          {hasQrAttempt || webLoginDetected ? (
             <Pressable
               onPress={() =>
-                void (loginMode === 'web'
+                void (webLoginDetected
                   ? checkWebLogin()
-                  : loginMode === 'session'
-                    ? checkSessionLogin()
-                    : checkLoginStatus())
+                  : loginMode === 'web'
+                    ? checkWebLogin()
+                    : loginMode === 'session'
+                      ? checkSessionLogin()
+                      : checkLoginStatus())
               }
               disabled={loginBusy || loginState === 'loading'}
               style={({ pressed }) => [
@@ -465,7 +484,9 @@ export function LoginGate() {
               {loginBusy ? (
                 <ActivityIndicator color={colors.background} size="small" />
               ) : (
-                <Text style={styles.checkButtonText}>我已扫码，检查登录状态</Text>
+                <Text style={styles.checkButtonText}>
+                  {webLoginDetected ? '完成登录' : '我已扫码，检查登录状态'}
+                </Text>
               )}
             </Pressable>
           ) : null}

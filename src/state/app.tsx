@@ -732,6 +732,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         )
       );
       await CookieManager.flush().catch(() => undefined);
+      setWebLoginDetected(false);
+      webLoginDetectedRef.current = false;
       return false;
     }
     await finishLogin();
