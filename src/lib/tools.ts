@@ -123,6 +123,24 @@ export const TOOL_META: ToolMeta[] = [
     },
   },
   {
+    name: 'get_shelf_categories',
+    label: '书架分类统计',
+    description:
+      '按微信读书分类统计书架：总书数、已分组/未分组数量、每个分类的书数和代表书名。用于回答书架构成、制定分组方案；只读，不创建或移动分组。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: '最多返回多少个分类，默认 30，最多 80' },
+        samples: {
+          type: 'number',
+          description: '每个分类返回几本代表书，默认 3，最多 6',
+        },
+      },
+    },
+  },
+  {
     name: 'list_shelf_books',
     label: '书架列表',
     description:

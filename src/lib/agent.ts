@@ -40,9 +40,10 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 8. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
 9. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
 10. 需要更多材料时调用工具；不要凭空猜测。最多调用 8 次工具。
-11. 可以用 list_shelf_books 分页浏览书架，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
+11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
-13. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
+13. 读者要求创建、移动或删除书架分组时：当前客户端只有只读权限（网页登录没有客户端 vid/skey），不要假装能写，也不要只回一句“不能”。先用 get_shelf_categories / get_shelf_groups 给出具体的分组方案（组名、书数、代表书），再说明限制和下一步。读者说“不用真的动”时，只给方案，不要调用任何写接口。
+14. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
 
 const PROMPT_LIMIT = 40_000;
 const MESSAGE_LIMIT = 6_000;
@@ -568,6 +569,45 @@ export class AgentRunner {
                 message:
                   '书架接口没有返回分组数据；可能是网页接口没有 archive 字段，或账号没有分组。',
               }),
+        };
+      }
+      case 'get_shelf_categories': {
+        const limit = Math.max(
+          1,
+          Math.min(80, Math.floor(Number(args.limit) || 30))
+        );
+        const samples = Math.max(
+          0,
+          Math.min(6, Math.floor(Number(args.samples) || 3))
+        );
+        const byCategory = new Map<string, Book[]>();
+        for (const book of shelf) {
+          const key = book.category?.trim() || '未分类';
+          const list = byCategory.get(key);
+          if (list) list.push(book);
+          else byCategory.set(key, [book]);
+        }
+        const groupedIds = new Set(
+          shelfGroups
+            .filter((group) => group.archiveId !== 1)
+            .flatMap((group) => group.bookIds)
+        );
+        const grouped = shelf.filter((book) =>
+          groupedIds.has(book.bookId)
+        ).length;
+        return {
+          total: shelf.length,
+          grouped,
+          ungrouped: shelf.length - grouped,
+          categories: [...byCategory.entries()]
+            .sort((a, b) => b[1].length - a[1].length)
+            .slice(0, limit)
+            .map(([name, books]) => ({
+              name,
+              count: books.length,
+              samples: books.slice(0, samples).map((book) => book.title),
+            })),
+          note: '只读统计；当前客户端没有微信读书分组的写权限，不能直接建组或移书。',
         };
       }
       case 'search_weread_books': {
