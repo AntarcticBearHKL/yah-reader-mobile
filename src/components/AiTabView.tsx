@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Plus,
+  Trash2,
   Wrench,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -848,6 +849,21 @@ export function AiTabView() {
             pressed ? styles.pressed : null,
           ]}>
           <Wrench size={17} color={colors.accentDeep} strokeWidth={1.8} />
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            setDraft('');
+            void clearChat();
+          }}
+          disabled={agent.running}
+          accessibilityLabel="清空对话"
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.composerButton,
+            pressed ? styles.pressed : null,
+            agent.running ? styles.plusFabDisabled : null,
+          ]}>
+          <Trash2 size={16} color={colors.faint} strokeWidth={1.8} />
         </Pressable>
         <TextInput
           value={draft}
