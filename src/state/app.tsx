@@ -286,6 +286,7 @@ interface AppContextValue {
   ): Promise<{ status: 'waiting' | 'scanned' | 'confirmed'; code?: string }>;
   exchangeClientLogin(code: string): Promise<void>;
   completeClientLogin(): Promise<boolean>;
+  clearAllData(): Promise<void>;
   clientWriteEnabled: boolean;
 }
 
@@ -1487,6 +1488,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     webLoginActiveRef.current = false;
   }, [setAgent, setDetail, setNotebooks, setShelf, setStatus, weread]);
 
+  const clearAllData = useCallback(async () => {
+    await logout();
+    await Promise.all([
+      dbDeletePrefix('cs:'),
+      dbDeletePrefix('bs:'),
+      dbDeletePrefix('csx:'),
+      dbDeletePrefix('usage:'),
+      dbDeletePrefix('lastpos:'),
+      dbDeletePrefix('imgs:'),
+      dbDeletePrefix('sumscan:'),
+      dbDeletePrefix('booklist:'),
+    ]);
+  }, [logout]);
+
   const loadBook = useCallback(
     (bookId: string, force = false, full = false): Promise<BookDetail | null> => {
       const existing = bookPromisesRef.current.get(bookId);
@@ -2516,6 +2531,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       pollClientQr,
       exchangeClientLogin,
       completeClientLogin,
+      clearAllData,
       clientWriteEnabled,
     }),
     [
@@ -2534,6 +2550,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       checkSessionLogin,
       clearChat,
       clearLlmKey,
+      clearAllData,
       closeAgent,
       clientWriteEnabled,
       completeClientLogin,

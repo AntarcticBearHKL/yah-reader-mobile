@@ -464,7 +464,7 @@ export function LoginGate() {
             </Text>
           ) : null}
 
-          {hasQrAttempt || webLoginDetected ? (
+          {(!clientMode && hasQrAttempt) || webLoginDetected ? (
             <Pressable
               onPress={() =>
                 void (webLoginDetected

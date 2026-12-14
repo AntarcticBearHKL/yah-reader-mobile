@@ -57,6 +57,7 @@ export function SettingsView() {
     customFonts,
     readingSync,
     clientWriteEnabled,
+    clearAllData,
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -329,6 +330,13 @@ export function SettingsView() {
             )}
             <Text style={styles.rowLabel}>正文缓存</Text>
             <Text style={styles.rowValue}>清除</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => void clearAllData()}
+            style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}>
+            <Trash2 size={17} color={colors.error} strokeWidth={1.8} />
+            <Text style={styles.rowLabel}>清除全部数据</Text>
+            <Text style={styles.rowValue}>对话 + 缓存 + 退出</Text>
           </Pressable>
         </View>
 
