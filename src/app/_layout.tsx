@@ -21,7 +21,6 @@ export default function RootLayout() {
             }}>
             <Stack.Screen name="(tabs)" options={{ animation: 'none' }} />
             <Stack.Screen name="book/[id]" />
-            <Stack.Screen name="group/[id]" />
             <Stack.Screen name="client-login" />
             <Stack.Screen name="reader/[id]" options={{ animation: 'fade' }} />
             <Stack.Screen name="agent" />
