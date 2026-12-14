@@ -62,5 +62,8 @@
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
     "typescript": "~6.0.3"
+  },
+  "overrides": {
+    "react-native-webview": "14.0.1"
   }
 }
