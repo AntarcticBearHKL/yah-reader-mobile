@@ -4,7 +4,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronUp,
-  Trash2,
+  Plus,
   Wrench,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -672,6 +672,8 @@ export function AiTabView() {
     }, [closeAgent, openAgent])
   );
 
+  const hasConversation = agent.messages.length > 0 || agent.running;
+
   const send = () => {
     const question = draft.trim();
     if (!question || agent.running) return;
@@ -679,35 +681,61 @@ export function AiTabView() {
     void ask(question);
   };
 
-  return (
-    <KeyboardAvoidingView
-      style={styles.page}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <ScrollView
-        ref={scrollRef}
-        style={styles.scroll}
-        contentContainerStyle={[
-          styles.messages,
-          { paddingTop: insets.top + 16 },
-        ]}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}>
-        <CollapsibleBlock
-          title="系统提示词"
-          meta="角色、规则与工具使用方式"
-          preview={clip(promptText, 120)}
-          tone="system">
-          <Text style={styles.code} selectable>
-            {promptText}
-          </Text>
-        </CollapsibleBlock>
+  const startNewChat = () => {
+    if (agent.running) return;
+    setDraft('');
+    void clearChat();
+  };
 
-        {!agent.messages.length ? (
-          <View style={styles.markWrap}>
-            <Text style={styles.mark}>WeRead</Text>
-            <Text style={styles.markHint}>
+  if (!hasConversation) {
+    return (
+      <KeyboardAvoidingView
+        style={styles.page}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <View
+          style={[
+            styles.home,
+            { paddingBottom: Math.max(insets.bottom + 8, 28) + 92 },
+          ]}>
+          <View style={styles.homeCenter}>
+            <Text style={styles.homeBrand}>WeRead</Text>
+            <Text style={styles.homeHint}>
               可以聊书架上的任何书，也可以让它搜书、查资料、整理笔记。
             </Text>
+            <View style={styles.homeBox}>
+              <Pressable
+                onPress={() => router.push('/ai-tools')}
+                hitSlop={6}
+                style={({ pressed }) => [
+                  styles.homeTool,
+                  pressed ? styles.pressed : null,
+                ]}>
+                <Wrench size={18} color={colors.accentDeep} strokeWidth={1.8} />
+              </Pressable>
+              <TextInput
+                value={draft}
+                onChangeText={setDraft}
+                style={styles.homeInput}
+                multiline
+                spellCheck={false}
+                placeholder="问点什么…"
+                placeholderTextColor={colors.faint}
+              />
+              <Pressable
+                onPress={send}
+                disabled={!draft.trim()}
+                style={({ pressed }) => [
+                  styles.homeSend,
+                  pressed ? styles.pressed : null,
+                  !draft.trim() ? styles.sendDisabled : null,
+                ]}>
+                <ArrowUp
+                  size={18}
+                  color={colors.background}
+                  strokeWidth={2.2}
+                />
+              </Pressable>
+            </View>
             <View style={styles.suggestions}>
               {[
                 '我读到哪了？',
@@ -729,35 +757,80 @@ export function AiTabView() {
               ))}
             </View>
           </View>
-        ) : null}
+        </View>
+      </KeyboardAvoidingView>
+    );
+  }
 
-        {agent.messages.map((message) =>
-          message.role === 'user' ? (
-            <UserBlock key={message.id} message={message} />
-          ) : (
-            <View key={message.id} style={styles.turn}>
-              {message.debug?.steps.length ? (
-                <Text style={styles.turnLabel}>
-                  回答 · {message.debug.steps.length} 轮
-                  {` · ${message.debug.steps.reduce(
-                    (sum, step) => sum + step.calls.length,
-                    0
-                  )} 次工具`}
-                </Text>
-              ) : null}
-              {message.debug?.steps.map((step) => (
-                <View key={`${message.id}-${step.round}`} style={styles.stepGroup}>
-                  {step.calls.length ? <ThinkingBlock step={step} /> : null}
-                  {step.calls.map((call) => (
-                    <ToolCallBlock key={call.id} call={call} />
-                  ))}
-                </View>
-              ))}
-              <ReplyBlock message={message} />
-            </View>
-          )
-        )}
-      </ScrollView>
+  return (
+    <KeyboardAvoidingView
+      style={styles.page}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <View style={styles.chatBody}>
+        <ScrollView
+          ref={scrollRef}
+          style={styles.scroll}
+          contentContainerStyle={[
+            styles.messages,
+            {
+              paddingTop: insets.top + 16,
+              paddingBottom: 72,
+            },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}>
+          <CollapsibleBlock
+            title="系统提示词"
+            meta="角色、规则与工具使用方式"
+            preview={clip(promptText, 120)}
+            tone="system">
+            <Text style={styles.code} selectable>
+              {promptText}
+            </Text>
+          </CollapsibleBlock>
+
+          {agent.messages.map((message) =>
+            message.role === 'user' ? (
+              <UserBlock key={message.id} message={message} />
+            ) : (
+              <View key={message.id} style={styles.turn}>
+                {message.debug?.steps.length ? (
+                  <Text style={styles.turnLabel}>
+                    回答 · {message.debug.steps.length} 轮
+                    {` · ${message.debug.steps.reduce(
+                      (sum, step) => sum + step.calls.length,
+                      0
+                    )} 次工具`}
+                  </Text>
+                ) : null}
+                {message.debug?.steps.map((step) => (
+                  <View
+                    key={`${message.id}-${step.round}`}
+                    style={styles.stepGroup}>
+                    {step.calls.length ? <ThinkingBlock step={step} /> : null}
+                    {step.calls.map((call) => (
+                      <ToolCallBlock key={call.id} call={call} />
+                    ))}
+                  </View>
+                ))}
+                <ReplyBlock message={message} />
+              </View>
+            )
+          )}
+        </ScrollView>
+
+        <Pressable
+          onPress={startNewChat}
+          disabled={agent.running}
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.plusFab,
+            pressed ? styles.pressed : null,
+            agent.running ? styles.plusFabDisabled : null,
+          ]}>
+          <Plus size={21} color={colors.accentDeep} strokeWidth={2} />
+        </Pressable>
+      </View>
 
       <View
         style={[
@@ -777,18 +850,6 @@ export function AiTabView() {
           ]}>
           <Wrench size={17} color={colors.accentDeep} strokeWidth={1.8} />
         </Pressable>
-        {agent.messages.length ? (
-          <Pressable
-            onPress={() => void clearChat()}
-            disabled={agent.running}
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.composerButton,
-              pressed ? styles.pressed : null,
-            ]}>
-            <Trash2 size={16} color={colors.faint} strokeWidth={1.8} />
-          </Pressable>
-        ) : null}
         <TextInput
           value={draft}
           onChangeText={setDraft}
@@ -822,6 +883,95 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
+  home: {
+    flex: 1,
+    paddingHorizontal: spacing.three,
+  },
+  homeCenter: {
+    flex: 1,
+    justifyContent: 'center',
+    gap: 14,
+  },
+  homeBrand: {
+    color: colors.accent,
+    fontFamily: fonts.bold,
+    fontSize: 30,
+    letterSpacing: 8,
+    textAlign: 'center',
+  },
+  homeHint: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 20,
+    textAlign: 'center',
+    maxWidth: 330,
+    alignSelf: 'center',
+  },
+  homeBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    padding: 8,
+    borderRadius: 26,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.panel,
+    shadowColor: '#2b211a',
+    shadowOpacity: 0.1,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 5,
+  },
+  homeTool: {
+    width: 34,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  homeInput: {
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 120,
+    paddingTop: 11,
+    paddingBottom: 11,
+    color: colors.text,
+    fontFamily: fonts.regular,
+    fontSize: 15,
+    lineHeight: 22,
+  },
+  homeSend: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chatBody: {
+    flex: 1,
+  },
+  plusFab: {
+    position: 'absolute',
+    right: 16,
+    bottom: 16,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+    shadowColor: '#2b211a',
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 6,
+  },
+  plusFabDisabled: {
+    opacity: 0.35,
+  },
   scroll: {
     flex: 1,
   },
@@ -829,26 +979,6 @@ const styles = StyleSheet.create({
     padding: spacing.three,
     paddingBottom: 20,
     gap: 10,
-  },
-  markWrap: {
-    paddingVertical: 48,
-    alignItems: 'center',
-    gap: 10,
-  },
-  mark: {
-    color: colors.accentLine,
-    fontFamily: fonts.bold,
-    fontSize: 20,
-    letterSpacing: 6,
-  },
-  markHint: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    letterSpacing: 0.4,
-    textAlign: 'center',
-    maxWidth: 280,
-    lineHeight: 18,
   },
   suggestions: {
     flexDirection: 'row',
