@@ -30,6 +30,7 @@ import type {
   AgentMessage,
 } from '@/types';
 import { useApp } from '@/state/app';
+import { Markdown, markdownExcerpt } from './Markdown';
 
 function clip(text: string, length = 90): string {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -596,11 +597,9 @@ function ReplyBlock({ message }: { message: AgentMessage }) {
       meta={`${debug ? `${debug.steps.length} 轮 · ${callCount} 次工具 · ` : ''}${timeLabel(
         message.createdAt
       )}`}
-      preview={message.content || '（正在生成…）'}
+      preview={markdownExcerpt(message.content || '（正在生成…）', 110)}
       tone="reply">
-      <Text style={styles.replyText} selectable>
-        {message.content || '（空）'}
-      </Text>
+      <Markdown text={message.content || '（空）'} />
       {message.pending ? (
         <View style={styles.pendingRow}>
           <NativeSpinner size="small" color={colors.accent} />
@@ -1101,12 +1100,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 11.5,
     lineHeight: 19,
-  },
-  replyText: {
-    color: colors.text,
-    fontFamily: fonts.regular,
-    fontSize: 13.5,
-    lineHeight: 22,
   },
   replySource: {
     color: colors.faint,

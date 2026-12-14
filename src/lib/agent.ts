@@ -44,7 +44,7 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
 13. 书架写操作（建组、移书、删组）已经可用：用户明确要求时直接调用 create_shelf_group / move_books_to_group / delete_shelf_group。先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多移 40 本。删除非空分组要先说明书会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”。
 14. 如果写工具返回凭据或权限错误，让读者打开「我的 → 书架写权限」扫码启用客户端登录；不要编造成功，也不要反复重试同一个失败请求。
-15. 用简体中文回答。不要使用 Markdown 的 #、**、代码块；用短段落、破折号和换行。`;
+15. 用简体中文回答，并使用标准 Markdown：标题、列表、粗体、引用、表格、任务列表、删除线、==高亮==、~下标~、^上标^、$行内公式$、$$块公式$$。短回答优先用段落，不要为了排版堆标题；不要输出 HTML。`;
 
 const PROMPT_LIMIT = 40_000;
 const MESSAGE_LIMIT = 6_000;
