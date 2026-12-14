@@ -1,8 +1,15 @@
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useEffect, useState, type RefObject } from 'react';
+import MaskedView from '@react-native-masked-view/masked-view';
+import { useEffect, useState, type ComponentType, type ReactNode, type RefObject } from 'react';
 import { StyleSheet, View, type ViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+const MaskedViewCompat = MaskedView as unknown as ComponentType<{
+  style?: any;
+  maskElement?: ReactNode;
+  children?: ReactNode;
+}>;
 
 function tintColor(hex: string, alpha: number) {
   const value = hex.replace('#', '');
@@ -19,61 +26,77 @@ function tintColor(hex: string, alpha: number) {
   return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
 }
 
+/**
+ * BiliPai-style progressive top blur: the blur is strongest under the status
+ * bar and fades to clear before the bottom edge. The slab has the same 12dp
+ * bottom radius as BiliPai's home continuous top chrome, plus a soft scrim so
+ * status-bar content stays readable over cream paper.
+ */
 export function TopBlur({
   target,
   color,
   dark = false,
   fade = 34,
   blurExtra = 0,
+  bottomRadius = 12,
 }: {
   target: RefObject<ViewInstance | null>;
   color: string;
   dark?: boolean;
   fade?: number;
   blurExtra?: number;
+  bottomRadius?: number;
 }) {
   const insets = useSafeAreaInsets();
   const statusHeight = Math.max(insets.top, 0);
   const blurHeight = statusHeight + Math.max(0, blurExtra);
-  const total = blurHeight + fade;
-  const statusShare = total > 0 ? statusHeight / total : 0;
-  const blurShare = total > 0 ? blurHeight / total : 0;
+  const total = blurHeight + Math.max(0, fade);
   const [blurReady, setBlurReady] = useState(false);
 
   useEffect(() => {
     if (target.current) setBlurReady(true);
   }, [target]);
 
-  const top = tintColor(color, dark ? 0.38 : 0.42);
-  const underStatus = tintColor(color, dark ? 0.24 : 0.3);
-  const underBlur = tintColor(color, dark ? 0.2 : 0.26);
+  const top = tintColor(color, dark ? 0.54 : 0.72);
+  const mid = tintColor(color, dark ? 0.28 : 0.3);
   const clear = tintColor(color, 0);
 
   return (
-    <View pointerEvents="none" style={[styles.wrap, { height: total }]}>
+    <View
+      pointerEvents="none"
+      style={[
+        styles.wrap,
+        {
+          height: total,
+          borderBottomLeftRadius: bottomRadius,
+          borderBottomRightRadius: bottomRadius,
+        },
+      ]}>
       {blurReady ? (
-        <BlurView
-          blurTarget={target}
-          tint={dark ? 'dark' : 'light'}
-          intensity={dark ? 58 : 82}
-          blurReductionFactor={1.2}
-          blurMethod="dimezisBlurViewSdk31Plus"
-          style={{ height: blurHeight, width: '100%' }}
-        />
+        <MaskedViewCompat
+          style={{ height: total, width: '100%' }}
+          maskElement={
+            <LinearGradient
+              colors={['#000000', '#000000', 'transparent']}
+              locations={[0, 0.18, 1]}
+              style={{ height: total, width: '100%' }}
+            />
+          }>
+          <BlurView
+            blurTarget={target}
+            tint={dark ? 'dark' : 'light'}
+            intensity={dark ? 55 : 78}
+            blurReductionFactor={1.1}
+            blurMethod="dimezisBlurViewSdk31Plus"
+            style={{ height: total, width: '100%' }}
+          />
+        </MaskedViewCompat>
       ) : null}
-      {blurExtra > 0 ? (
-        <LinearGradient
-          colors={[top, underStatus, underBlur, clear]}
-          locations={[0, statusShare, blurShare, 1]}
-          style={StyleSheet.absoluteFill}
-        />
-      ) : (
-        <LinearGradient
-          colors={[top, underStatus, clear]}
-          locations={[0, statusShare, 1]}
-          style={StyleSheet.absoluteFill}
-        />
-      )}
+      <LinearGradient
+        colors={[top, mid, clear]}
+        locations={[0, 0.28, 1]}
+        style={StyleSheet.absoluteFill}
+      />
     </View>
   );
 }
@@ -84,5 +107,6 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
+    overflow: 'hidden',
   },
 });
