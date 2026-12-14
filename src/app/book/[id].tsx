@@ -253,7 +253,6 @@ export default function BookScreen() {
       '正在总结',
       `${aiSummary.doneChapters}/${aiSummary.totalChapters} 章 · ${aiSummary.doneBlocks}/${aiSummary.totalBlocks || '—'} 段`,
       [
-        { text: '查看', onPress: () => read() },
         { text: '取消总结', style: 'destructive', onPress: cancelAiSummary },
         { text: '关闭', style: 'cancel' },
       ]
@@ -293,7 +292,6 @@ export default function BookScreen() {
       updatedAt: Date.now(),
     });
     void startAiSummary(book.bookId, first.chapterUid, chapters.length, 0, false);
-    read();
   };
 
   return (
