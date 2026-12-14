@@ -122,3 +122,22 @@ export async function summarizedChapterUids(bookId: string): Promise<Set<number>
   }
   return result;
 }
+
+/**
+ * Chapters with at least one cached paragraph summary but no chapter overview
+ * yet. A paused summary run leaves these behind, so the TOC can say
+ * "部分摘要" instead of "未摘要".
+ */
+export async function partiallySummarizedChapterUids(
+  bookId: string
+): Promise<Set<number>> {
+  const prefix = `bs:${bookId}:`;
+  const keys = await dbKeys(prefix);
+  const result = new Set<number>();
+  for (const key of keys) {
+    const rest = key.slice(prefix.length);
+    const uid = Number(rest.split(':')[0]);
+    if (Number.isFinite(uid)) result.add(uid);
+  }
+  return result;
+}

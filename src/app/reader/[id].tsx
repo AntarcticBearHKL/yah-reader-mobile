@@ -37,7 +37,12 @@ import { JustifiedParagraph } from '@/components/JustifiedParagraph';
 import { Cover } from '@/components/Cover';
 import { IconButton, SheetModal } from '@/components/ui';
 import { webReaderUrl } from '@/lib/chapter';
-import { downloadedChapterUids, readChapterSummaries, summarizedChapterUids } from '@/lib/chapterCache';
+import {
+  downloadedChapterUids,
+  partiallySummarizedChapterUids,
+  readChapterSummaries,
+  summarizedChapterUids,
+} from '@/lib/chapterCache';
 import { dbDelete, dbGet, dbSet } from '@/lib/db';
 import { readImportedChapter } from '@/lib/import';
 import { latestReadingSpot } from '@/lib/readingSpot';
@@ -130,6 +135,7 @@ export default function ReaderScreen() {
   const [expandedBlocks, setExpandedBlocks] = useState<Set<string>>(() => new Set());
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
+  const [partialUids, setPartialUids] = useState<Set<number>>(() => new Set());
   const cache = useRef(new Map<number, ChapterContent>());
   const prefetching = useRef(new Set<number>());
   const scrollRef = useRef<any>(null);
@@ -277,12 +283,14 @@ export default function ReaderScreen() {
     void Promise.all([
       downloadedChapterUids(bookId),
       summarizedChapterUids(bookId),
-    ]).then(([storedDownloaded, storedSummarized]) => {
+      partiallySummarizedChapterUids(bookId),
+    ]).then(([storedDownloaded, storedSummarized, storedPartial]) => {
       if (!alive) return;
       const downloaded = new Set(storedDownloaded);
       for (const value of cache.current.keys()) downloaded.add(value);
       setDownloadedUids(downloaded);
       setSummarizedUids(storedSummarized);
+      setPartialUids(storedPartial);
     });
     return () => {
       alive = false;
@@ -1333,6 +1341,7 @@ export default function ReaderScreen() {
               const active = item.chapterUid === uid;
               const downloaded = book.imported || downloadedUids.has(item.chapterUid);
               const summarized = summarizedUids.has(item.chapterUid);
+              const partial = !summarized && partialUids.has(item.chapterUid);
               const level = Math.max(1, Math.min(4, item.level || 1));
               const titleSize =
                 level === 1 ? 14.5 : Math.max(12.5, 13.5 - (level - 2) * 0.6);
@@ -1402,9 +1411,17 @@ export default function ReaderScreen() {
                       <Text
                         style={[
                           styles.tocMetaText,
-                          summarized ? styles.tocMetaSummarized : null,
+                          summarized
+                            ? styles.tocMetaSummarized
+                            : partial
+                              ? styles.tocMetaPartial
+                              : null,
                         ]}>
-                        {summarized ? '已摘要' : '未摘要'}
+                        {summarized
+                          ? '已摘要'
+                          : partial
+                            ? '部分摘要'
+                            : '未摘要'}
                       </Text>
                     </View>
                   </View>
@@ -1725,6 +1742,9 @@ const styles = StyleSheet.create({
   },
   tocMetaSummarized: {
     color: colors.accentDeep,
+  },
+  tocMetaPartial: {
+    color: colors.toolCall,
   },
   tocMetaDot: {
     width: 3,

@@ -226,21 +226,25 @@ export default function BookScreen() {
     ? bookPreload?.done ?? downloadedChapters
     : Math.max(downloadedChapters, bookPreload?.done ?? 0);
   const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
+  const liveSummarizedChapters = Math.max(
+    summarizedUids.size,
+    aiSummary.bookId === book.bookId ? aiSummary.doneChapters : 0
+  );
   const summaryComplete =
-    chapters.length > 0 && summarizedUids.size >= chapters.length;
+    chapters.length > 0 && liveSummarizedChapters >= chapters.length;
   const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
   const downloadPercent = downloadTotal
     ? Math.min(100, Math.round((downloadDone / downloadTotal) * 100))
     : 0;
   const summaryPercent = summaryComplete
     ? 100
-    : summaryRunning
+    : chapters.length
       ? Math.min(
           100,
           Math.round(
-            aiSummary.totalBlocks
-              ? (aiSummary.doneBlocks / aiSummary.totalBlocks) * 100
-              : (aiSummary.doneChapters / Math.max(1, aiSummary.totalChapters)) * 100
+            (Math.min(chapters.length, liveSummarizedChapters) /
+              chapters.length) *
+              100
           )
         )
       : 0;
@@ -251,7 +255,7 @@ export default function BookScreen() {
   const showSummaryProgress = () => {
     Alert.alert(
       '正在总结',
-      `${aiSummary.doneChapters}/${aiSummary.totalChapters} 章 · ${aiSummary.doneBlocks}/${aiSummary.totalBlocks || '—'} 段`,
+      `${aiSummary.doneChapters}/${aiSummary.totalChapters} 章 · ${summaryPercent}%\n段落 ${aiSummary.doneBlocks}/${aiSummary.totalBlocks || '—'}`,
       [
         { text: '取消总结', style: 'destructive', onPress: cancelAiSummary },
         { text: '关闭', style: 'cancel' },
@@ -401,7 +405,9 @@ export default function BookScreen() {
                 ? '摘要完'
                 : summaryRunning
                   ? `摘要中 ${summaryPercent}%`
-                  : '摘要'}
+                  : summaryPercent > 0
+                    ? `继续摘要 ${summaryPercent}%`
+                    : '摘要'}
             </Text>
           </Pressable>
         </View>
