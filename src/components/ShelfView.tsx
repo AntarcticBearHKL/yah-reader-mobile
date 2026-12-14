@@ -1,16 +1,17 @@
 import { BlurTargetView } from 'expo-blur';
 import { useRouter } from 'expo-router';
-import { RefreshCw, Search, X } from 'lucide-react-native';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { ChevronRight, Folder, RefreshCw, Search, X } from 'lucide-react-native';
+import { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
-  SectionList,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
+  useWindowDimensions,
   type ViewInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -23,19 +24,6 @@ import { buildShelfGroupCards, type ShelfGroupCard } from '@/lib/shelfGroups';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import { useApp } from '@/state/app';
 import type { Book } from '@/types';
-
-const PAGE_SIZE = 15;
-
-type ShelfRow =
-  | { kind: 'book'; book: Book }
-  | { kind: 'more'; archiveId: number };
-
-type ShelfSection = {
-  archiveId: number;
-  title: string;
-  count: number;
-  data: ShelfRow[];
-};
 
 function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
   return (
@@ -56,6 +44,49 @@ function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
   );
 }
 
+function FolderCard({
+  card,
+  width,
+  onPress,
+}: {
+  card: ShelfGroupCard;
+  width: number;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.folder,
+        { width },
+        pressed ? styles.pressed : null,
+      ]}>
+      <View style={styles.folderTab}>
+        <Folder size={12} color={colors.accentDeep} strokeWidth={1.9} />
+        <Text style={styles.folderTabText}>分组</Text>
+      </View>
+      <View style={styles.folderBody}>
+        <Text style={styles.folderName} numberOfLines={1}>
+          {card.name}
+        </Text>
+        <View style={styles.folderCovers}>
+          {card.books.slice(0, 3).map((book, index) => (
+            <View
+              key={book.bookId}
+              style={index > 0 ? styles.folderCoverOverlap : undefined}>
+              <Cover book={book} size="sm" />
+            </View>
+          ))}
+        </View>
+        <View style={styles.folderBottom}>
+          <Text style={styles.folderCount}>{card.count} 本</Text>
+          <ChevronRight size={13} color={colors.faint} strokeWidth={1.8} />
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
 export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   const {
     shelf,
@@ -67,10 +98,8 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const [query, setQuery] = useState('');
-  const [visibleCounts, setVisibleCounts] = useState<Record<number, number>>(
-    {}
-  );
   const atTop = useRef(true);
   const dragStartAtTop = useRef(false);
   const blurTarget = useRef<ViewInstance>(null);
@@ -91,6 +120,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
       },
     ];
   }, [books, groupCards]);
+  const cardWidth = Math.max(140, (width - spacing.three * 2 - 10) / 2);
 
   const allBooks = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -105,66 +135,16 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
       .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0));
   }, [books, mode, query]);
 
-  const sections = useMemo<ShelfSection[]>(() => {
-    if (mode !== 'shelf') return [];
-    return cards.map((card) => {
-      const visible = Math.min(
-        card.books.length,
-        visibleCounts[card.archiveId] ?? PAGE_SIZE
-      );
-      const data: ShelfRow[] = card.books
-        .slice(0, visible)
-        .map((book) => ({ kind: 'book', book }));
-      if (visible < card.books.length) {
-        data.push({ kind: 'more', archiveId: card.archiveId });
-      }
-      return {
-        archiveId: card.archiveId,
-        title: card.name,
-        count: card.books.length,
-        data,
-      };
-    });
-  }, [cards, mode, visibleCounts]);
-
-  const loadMoreRef = useRef<(archiveId: number) => void>(() => undefined);
-  const loadMore = useCallback(
-    (archiveId: number) => {
-      const card = cards.find((item) => item.archiveId === archiveId);
-      if (!card) return;
-      setVisibleCounts((previous) => {
-        const current = previous[archiveId] ?? PAGE_SIZE;
-        if (current >= card.books.length) return previous;
-        return {
-          ...previous,
-          [archiveId]: Math.min(
-            card.books.length,
-            current + PAGE_SIZE
-          ),
-        };
-      });
-    },
-    [cards]
-  );
-  loadMoreRef.current = loadMore;
-
-  const onViewableItemsChanged = useRef(
-    ({ viewableItems }: { viewableItems: Array<{ item: ShelfRow }> }) => {
-      for (const entry of viewableItems) {
-        if (entry.item?.kind === 'more') {
-          loadMoreRef.current(entry.item.archiveId);
-        }
-      }
-    }
-  ).current;
-
-  const viewabilityConfig = useRef({
-    itemVisiblePercentThreshold: 10,
-  }).current;
-
   const openBook = (book: Book) => {
     void loadBook(book.bookId);
     router.push({ pathname: '/book/[id]', params: { id: book.bookId } });
+  };
+
+  const openGroup = (archiveId: number) => {
+    router.push({
+      pathname: '/group/[id]',
+      params: { id: String(archiveId) },
+    });
   };
 
   const onScroll = (event: any) => {
@@ -212,11 +192,14 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
         {searchHeader}
         <View
           style={[
-            styles.skeletonList,
-            { paddingTop: searchOpen ? 2 : insets.top + 24 },
+            styles.skeletonGrid,
+            { paddingTop: searchOpen ? 2 : insets.top + 56 },
           ]}>
-          {[0, 1, 2, 3, 4, 5].map((index) => (
-            <View key={index} style={styles.skeletonRow} />
+          {[0, 1, 2, 3].map((index) => (
+            <View
+              key={index}
+              style={[styles.skeletonFolder, { width: cardWidth }]}
+            />
           ))}
         </View>
       </View>
@@ -255,53 +238,35 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
             />
           </>
         ) : (
-          <SectionList<ShelfRow, ShelfSection>
-            sections={sections}
-            keyExtractor={(item) =>
-              item.kind === 'book'
-                ? item.book.bookId
-                : `more-${item.archiveId}`
-            }
-            renderItem={({ item }) =>
-              item.kind === 'book' ? (
-                <BookRow
-                  book={item.book}
-                  onPress={() => openBook(item.book)}
-                />
-              ) : (
-                <View style={styles.moreRow}>
-                  <ActivityIndicator size="small" color={colors.faint} />
-                  <Text style={styles.moreText}>加载更多…</Text>
-                </View>
-              )
-            }
-            renderSectionHeader={({ section }) => (
-              <View style={styles.groupHeader}>
-                <Text style={styles.groupName}>{section.title}</Text>
-                <Text style={styles.groupCount}>{section.count}</Text>
-              </View>
-            )}
-            stickySectionHeadersEnabled={false}
+          <ScrollView
             contentContainerStyle={[
-              styles.list,
+              styles.home,
               {
                 paddingTop: insets.top + 56,
                 paddingBottom: 132 + insets.bottom,
-                flexGrow: sections.length ? 0 : 1,
               },
             ]}
             showsVerticalScrollIndicator={false}
-            initialNumToRender={20}
-            maxToRenderPerBatch={15}
-            windowSize={9}
             scrollEventThrottle={16}
             onScroll={onScroll}
             onScrollBeginDrag={onScrollBeginDrag}
-            onScrollEndDrag={onScrollEndDrag}
-            onViewableItemsChanged={onViewableItemsChanged}
-            viewabilityConfig={viewabilityConfig}
-            ListEmptyComponent={<EmptyMark />}
-            ListFooterComponent={
+            onScrollEndDrag={onScrollEndDrag}>
+            {cards.length ? (
+              <View style={styles.folderGrid}>
+                {cards.map((card) => (
+                  <FolderCard
+                    key={card.archiveId}
+                    card={card}
+                    width={cardWidth}
+                    onPress={() => openGroup(card.archiveId)}
+                  />
+                ))}
+              </View>
+            ) : (
+              <EmptyMark />
+            )}
+
+            {cards.length ? (
               <View style={styles.footer}>
                 <Text style={styles.shelfFooter}>
                   共 {books.length} 本 · 下拉搜索全部书籍
@@ -315,10 +280,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                     loadingShelf ? styles.refreshButtonBusy : null,
                   ]}>
                   {loadingShelf ? (
-                    <ActivityIndicator
-                      size="small"
-                      color={colors.accentDeep}
-                    />
+                    <ActivityIndicator size="small" color={colors.accentDeep} />
                   ) : (
                     <RefreshCw
                       size={14}
@@ -331,8 +293,8 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                   </Text>
                 </Pressable>
               </View>
-            }
-          />
+            ) : null}
+          </ScrollView>
         )}
       </BlurTargetView>
       <TopBlur
@@ -378,23 +340,72 @@ const styles = StyleSheet.create({
   list: {
     paddingHorizontal: spacing.three,
   },
-  groupHeader: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 8,
-    paddingTop: 18,
-    paddingBottom: 4,
+  home: {
+    paddingHorizontal: spacing.three,
+    gap: 14,
   },
-  groupName: {
+  folderGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  folder: {
+    alignItems: 'flex-start',
+  },
+  folderTab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginLeft: 10,
+    height: 24,
+    paddingHorizontal: 9,
+    borderTopLeftRadius: 9,
+    borderTopRightRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: 0,
+    borderColor: colors.accentLine,
+    backgroundColor: colors.selected,
+  },
+  folderTabText: {
     color: colors.accentDeep,
     fontFamily: fonts.bold,
-    fontSize: 11,
-    letterSpacing: 1.2,
+    fontSize: 8.5,
+    letterSpacing: 0.8,
   },
-  groupCount: {
+  folderBody: {
+    width: '100%',
+    padding: 10,
+    borderRadius: radius.card,
+    borderTopLeftRadius: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+    backgroundColor: colors.panel,
+  },
+  folderName: {
+    color: colors.text,
+    fontFamily: fonts.bold,
+    fontSize: 13.5,
+    lineHeight: 19,
+  },
+  folderCovers: {
+    height: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  folderCoverOverlap: {
+    marginLeft: -10,
+  },
+  folderBottom: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+  },
+  folderCount: {
     color: colors.faint,
     fontFamily: fonts.regular,
-    fontSize: 9,
+    fontSize: 9.5,
   },
   bookRow: {
     minHeight: 76,
@@ -419,20 +430,8 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 10.5,
   },
-  moreRow: {
-    minHeight: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  moreText: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 10,
-  },
   footer: {
-    marginTop: 18,
+    marginTop: 10,
     alignItems: 'center',
     gap: 12,
   },
@@ -466,12 +465,14 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.55,
   },
-  skeletonList: {
+  skeletonGrid: {
     paddingHorizontal: spacing.three,
-    gap: 12,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
   },
-  skeletonRow: {
-    height: 76,
+  skeletonFolder: {
+    height: 150,
     borderRadius: radius.card,
     backgroundColor: colors.backgroundSoft,
   },

@@ -69,9 +69,12 @@ export function groupBooksForArchive(
   shelf: ShelfSnapshot | null,
   archiveId: number
 ): Book[] {
-  return (
-    buildShelfGroupCards(shelf).find(
-      (card) => card.archiveId === archiveId
-    )?.books ?? []
-  );
+  const cards = buildShelfGroupCards(shelf);
+  if (archiveId === -1) {
+    if (cards.length) {
+      return cards.find((card) => card.archiveId === -1)?.books ?? [];
+    }
+    return sortByRecent(shelf?.books ?? []);
+  }
+  return cards.find((card) => card.archiveId === archiveId)?.books ?? [];
 }
