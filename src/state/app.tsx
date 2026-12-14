@@ -1505,7 +1505,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const loadBook = useCallback(
     (bookId: string, force = false, full = false): Promise<BookDetail | null> => {
       const existing = bookPromisesRef.current.get(bookId);
-      if (existing) return existing;
+      if (existing && !force) return existing;
       const work = (async (): Promise<BookDetail | null> => {
         const cached =
           detailRef.current?.book.bookId === bookId
@@ -1544,10 +1544,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 shelfBook ?? cached?.book,
                 full
               );
-              if (!result.chapters.length && attempt === 0) {
+              if (!result.chapters.length) {
                 lastError = new Error('章节列表为空');
-                await delay(600);
-                continue;
+                if (cached?.chapters.length) {
+                  next = { ...result, chapters: cached.chapters };
+                  break;
+                }
+                if (attempt === 0) {
+                  await delay(600);
+                  continue;
+                }
               }
               next = result;
               break;

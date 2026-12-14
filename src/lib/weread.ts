@@ -1158,6 +1158,29 @@ export class WereadClient {
     };
   }
 
+  async fetchClientChapters(bookId: string): Promise<Chapter[]> {
+    const payload = await this.clientPost('/book/chapterInfos', {
+      bookIds: [bookId],
+      synckeys: [0],
+    });
+    const root = payload?.data ?? payload;
+    const rootRecord = rec(root);
+    const candidates = [
+      rec(rootRecord[bookId]).chapters,
+      Array.isArray(root) ? root[0]?.chapters : undefined,
+      Array.isArray(root) ? root[0]?.updated : undefined,
+      rootRecord.chapters,
+      rootRecord.updated,
+      rec(payload).chapters,
+      rec(payload).updated,
+    ];
+    for (const candidate of candidates) {
+      const list = arr(candidate);
+      if (list.length) return list.map(mapChapter);
+    }
+    return [];
+  }
+
   async fetchClientShelf(): Promise<ShelfSnapshot> {
     const auth = await this.clientAuth();
     const query = [
@@ -1312,9 +1335,13 @@ export class WereadClient {
       ),
       this.safe(() => this.webGet('/web/book/getProgress', { bookId })),
     ]);
-    const chapterList = arr(
+    let chapterList = arr(
       chaptersRaw?.chapters ?? chaptersRaw?.data?.[0]?.updated ?? chaptersRaw?.updated ?? []
     ).map(mapChapter);
+    if (!chapterList.length) {
+      chapterList =
+        (await this.safe(() => this.fetchClientChapters(bookId))) ?? [];
+    }
     const titles = chapterTitleMap(chapterList);
 
     const rawBook = mapBook(info ?? cachedBook ?? { bookId, title: '未命名' });

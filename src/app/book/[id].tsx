@@ -5,7 +5,7 @@ import {
   FileText,
   RefreshCw,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -18,7 +18,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Cover } from '@/components/Cover';
 import { EmptyMark, IconButton, SectionLabel } from '@/components/ui';
-import { downloadedChapterUids, summarizedChapterUids } from '@/lib/chapterCache';
+import {
+  downloadedChapterUids,
+  partiallySummarizedChapterUids,
+  summarizedChapterUids,
+} from '@/lib/chapterCache';
 import { dbSet } from '@/lib/db';
 import { formatCount, formatRating, truncate } from '@/lib/format';
 import { latestReadingSpot, type ReadingSpot } from '@/lib/readingSpot';
@@ -71,16 +75,26 @@ export default function BookScreen() {
   } = useApp();
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
+  const [partialUids, setPartialUids] = useState<Set<number>>(() => new Set());
   const [readingSpot, setReadingSpot] = useState<ReadingSpot | null>(null);
   const [bookUsage, setBookUsage] = useState<BookUsage>({
     summary: EMPTY_USAGE,
     chat: EMPTY_USAGE,
   });
+  const [summaryStarting, setSummaryStarting] = useState(false);
+  const chapterRetryRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
-    if (detail?.book.bookId !== id) void loadBook(id, false, true);
-  }, [detail?.book.bookId, id, loadBook]);
+    if (detail?.book.bookId !== id) {
+      void loadBook(id, false, true);
+      return;
+    }
+    if (detail.chapters.length === 0 && chapterRetryRef.current !== id) {
+      chapterRetryRef.current = id;
+      void loadBook(id, true, true);
+    }
+  }, [detail, id, loadBook]);
 
   const book = detail?.book.bookId === id ? detail.book : null;
   const chapters = useMemo(
@@ -114,6 +128,7 @@ export default function BookScreen() {
       Math.max(progress?.progress ?? 0, book?.progress ?? 0, spotProgress)
     )
   );
+  const chapterCount = chapters.length || book?.chapterCount || 0;
 
   useFocusEffect(
     useCallback(() => {
@@ -163,10 +178,12 @@ export default function BookScreen() {
     void Promise.all([
       downloadedChapterUids(book.bookId),
       summarizedChapterUids(book.bookId),
-    ]).then(([downloaded, summarized]) => {
+      partiallySummarizedChapterUids(book.bookId),
+    ]).then(([downloaded, summarized, partial]) => {
       if (!alive) return;
       setDownloadedUids(downloaded);
       setSummarizedUids(summarized);
+      setPartialUids(partial);
     });
     return () => {
       alive = false;
@@ -230,6 +247,14 @@ export default function BookScreen() {
     summarizedUids.size,
     aiSummary.bookId === book.bookId ? aiSummary.doneChapters : 0
   );
+  const partialChapters = Math.max(
+    0,
+    partialUids.size - liveSummarizedChapters
+  );
+  const progressChapters = Math.min(
+    chapters.length,
+    liveSummarizedChapters + partialChapters * 0.5
+  );
   const summaryComplete =
     chapters.length > 0 && liveSummarizedChapters >= chapters.length;
   const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
@@ -241,11 +266,7 @@ export default function BookScreen() {
     : chapters.length
       ? Math.min(
           100,
-          Math.round(
-            (Math.min(chapters.length, liveSummarizedChapters) /
-              chapters.length) *
-              100
-          )
+          Math.round((progressChapters / chapters.length) * 100)
         )
       : 0;
   const toggleDownload = () => {
@@ -267,35 +288,56 @@ export default function BookScreen() {
       Alert.alert('正在总结另一本书', '等这一本完成后再开始。');
       return;
     }
-    if (!chapters.length) {
-      Alert.alert('无法总结', '这本书还没有目录。');
-      return;
-    }
-    if (!settings.llm.hasApiKey) {
-      Alert.alert('还没有配置模型', '先在「我的 → 模型」填写 API Key。');
-      return;
-    }
-    if (!book.imported) {
-      const missing = chapters.filter(
-        (chapter) => !downloadedUids.has(chapter.chapterUid)
-      ).length;
-      if (missing > 0) {
-        Alert.alert(
-          '还没有下载完',
-          `还有 ${missing} 章未下载。请先点「下载」，下载完成后再开始摘要。`
-        );
+    setSummaryStarting(true);
+    try {
+      let available = chapters;
+      if (!available.length) {
+        const fresh = await loadBook(book.bookId, true, true);
+        available = fresh?.chapters ?? [];
+      }
+      if (!available.length) {
+        Alert.alert('无法总结', '这本书的目录还没有加载出来，请返回重进后再试。');
         return;
       }
+      if (!settings.llm.hasApiKey) {
+        Alert.alert('还没有配置模型', '先在「我的 → 模型」填写 API Key。');
+        return;
+      }
+      if (!book.imported) {
+        const missing = available.filter(
+          (chapter) => !downloadedUids.has(chapter.chapterUid)
+        ).length;
+        if (missing > 0) {
+          Alert.alert(
+            '还没有下载完',
+            `还有 ${missing} 章未下载。请先点「下载」，下载完成后再开始摘要。`
+          );
+          return;
+        }
+      }
+      const first = available[0];
+      const last = available[available.length - 1];
+      await dbSet(`ai:${book.bookId}`, {
+        enabled: true,
+        startChapterUid: first.chapterUid,
+        endChapterUid: last.chapterUid,
+        updatedAt: Date.now(),
+      });
+      void startAiSummary(
+        book.bookId,
+        first.chapterUid,
+        available.length,
+        0,
+        false
+      );
+    } catch (error) {
+      Alert.alert(
+        '无法开始摘要',
+        error instanceof Error ? error.message : String(error)
+      );
+    } finally {
+      setSummaryStarting(false);
     }
-    const first = chapters[0];
-    const last = chapters[chapters.length - 1];
-    await dbSet(`ai:${book.bookId}`, {
-      enabled: true,
-      startChapterUid: first.chapterUid,
-      endChapterUid: last.chapterUid,
-      updatedAt: Date.now(),
-    });
-    void startAiSummary(book.bookId, first.chapterUid, chapters.length, 0, false);
   };
 
   return (
@@ -321,7 +363,7 @@ export default function BookScreen() {
             <View style={styles.facts}>
               {book.rating ? <Text style={styles.fact}>{formatRating(book.rating)}</Text> : null}
               {wordCount ? <Text style={styles.fact}>{formatCount(wordCount)} 字</Text> : null}
-              <Text style={styles.fact}>{chapters.length} 章</Text>
+              <Text style={styles.fact}>{chapterCount} 章</Text>
               {book.imported ? <FileText size={12} color={colors.accent} strokeWidth={1.8} /> : null}
             </View>
           </View>
@@ -353,7 +395,7 @@ export default function BookScreen() {
         ) : null}
 
         <View style={styles.dataGrid}>
-          <DataCell label="章节" value={`${chapters.length}`} hint={contentChapterCount !== chapters.length ? `正文 ${contentChapterCount}` : undefined} />
+          <DataCell label="章节" value={`${chapterCount}`} hint={contentChapterCount !== chapters.length ? `正文 ${contentChapterCount}` : undefined} />
           <DataCell label="总字数" value={wordCount ? formatCount(wordCount) : '—'} />
           <DataCell label="平均 / 章" value={averageWords ? formatCount(averageWords) : '—'} />
           <DataCell label="中位 / 章" value={medianWords ? formatCount(medianWords) : '—'} />
@@ -383,7 +425,7 @@ export default function BookScreen() {
             </Pressable>
           ) : null}
           <Pressable
-            disabled={summaryComplete}
+            disabled={summaryComplete || summaryStarting}
             onPress={() => {
               if (summaryRunning) {
                 showSummaryProgress();
@@ -403,11 +445,13 @@ export default function BookScreen() {
             <Text style={[styles.bookActionText, styles.bookActionLabel]}>
               {summaryComplete
                 ? '摘要完'
-                : summaryRunning
-                  ? `摘要中 ${summaryPercent}%`
-                  : summaryPercent > 0
-                    ? `继续摘要 ${summaryPercent}%`
-                    : '摘要'}
+                : summaryStarting
+                  ? '准备中…'
+                  : summaryRunning
+                    ? `摘要中 ${summaryPercent}%`
+                    : summaryPercent > 0
+                      ? `继续摘要 ${summaryPercent}%`
+                      : '摘要'}
             </Text>
           </Pressable>
         </View>
