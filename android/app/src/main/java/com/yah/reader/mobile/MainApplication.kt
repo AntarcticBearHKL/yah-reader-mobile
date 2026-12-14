@@ -24,6 +24,7 @@ class MainApplication : Application(), ReactApplication {
           // Packages that cannot be autolinked yet can be added manually here, for example:
           // add(MyReactNativePackage())
           add(LoginKeepAlivePackage())
+          add(BackgroundWorkPackage())
         },
       // This debug build carries its own JS bundle so the installed APK can run
       // without a Metro server. Set this back to true for live reload.

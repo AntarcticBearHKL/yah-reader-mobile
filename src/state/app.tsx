@@ -25,6 +25,7 @@ import {
 } from '@/lib/import';
 import { deleteFontFile } from '@/lib/googleFonts';
 import { startLoginKeepAlive, stopLoginKeepAlive } from '@/lib/keepAlive';
+import { setBackgroundTask } from '@/lib/backgroundWork';
 import { AgentRunner } from '@/lib/agent';
 import { downloadedChapterUids } from '@/lib/chapterCache';
 import { cacheChapterImages } from '@/lib/imageCache';
@@ -1724,6 +1725,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let totalBlocks = 0;
       let doneBlocks = 0;
       let failedBlocks = 0;
+      let doneChapters = 0;
+      void setBackgroundTask('summary', {
+        title: `正在摘要《${detail.book.title}》`,
+        text: `0/${selected.length} 章`,
+      });
       const budget = maxBlocks > 0 ? maxBlocks : Number.POSITIVE_INFINITY;
 
       const publishProgress = () => {
@@ -1736,6 +1742,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
 
       const finishChapter = () => {
+        doneChapters += 1;
         setAiSummary((previous) => ({
           ...previous,
           totalBlocks,
@@ -1746,6 +1753,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
             previous.doneChapters + 1
           ),
         }));
+        void setBackgroundTask('summary', {
+          title: `正在摘要《${detail.book.title}》`,
+          text: `${Math.min(selected.length, doneChapters)}/${selected.length} 章`,
+        });
       };
 
       const limit = createLimiter(SUMMARY_CONCURRENCY);
@@ -1963,6 +1974,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ? `${failedBlocks} 段总结失败，重新开始会跳过已成功的段落。`
             : undefined,
       }));
+      void setBackgroundTask('summary', null);
     },
     [getChapter, loadBook, recordUsage]
   );
@@ -1996,6 +2008,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         running: pending.length > 0,
       });
       if (!pending.length) return;
+      void setBackgroundTask('download', {
+        title: `正在下载《${book.title}》`,
+        text: `${done}/${total} 章`,
+      });
       let cursor = 0;
       const run = async () => {
         while (preloadRef.current.active && preloadRef.current.bookId === bookId) {
@@ -2011,6 +2027,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 ? { ...previous, done }
                 : previous
             );
+            void setBackgroundTask('download', {
+              title: `正在下载《${book.title}》`,
+              text: `${done}/${total} 章`,
+            });
           } catch {
             // Keep going; a failed chapter stays pending for the next run.
           }
@@ -2028,6 +2048,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ? { ...previous, done, running: false }
           : previous
       );
+      void setBackgroundTask('download', null);
     },
     [getChapter, loadBook]
   );
@@ -2037,6 +2058,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPreloadState((previous) =>
       previous ? { ...previous, running: false } : previous
     );
+    void setBackgroundTask('download', null);
   }, []);
 
   const updateReadingProgress = useCallback(
