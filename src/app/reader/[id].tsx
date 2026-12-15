@@ -6,6 +6,8 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   List,
   QrCode,
@@ -126,6 +128,12 @@ export default function ReaderScreen() {
   const [tocQuery, setTocQuery] = useState('');
   const [waitingLogin, setWaitingLogin] = useState(false);
   const [dockHidden, setDockHidden] = useState(false);
+  const [atTop, setAtTop] = useState(true);
+  const [atBottom, setAtBottom] = useState(false);
+  const dockHiddenRef = useRef(false);
+  const atTopRef = useRef(true);
+  const atBottomRef = useRef(false);
+  const lastScrollYRef = useRef(0);
   const [aiMode, setAiMode] = useState(false);
   const [aiBootReady, setAiBootReady] = useState(false);
   const [aiSheetOpen, setAiSheetOpen] = useState(false);
@@ -479,7 +487,19 @@ export default function ReaderScreen() {
     if (previous) selectChapter(previous.chapterUid, 'end', false);
   };
 
-  const toggleDock = () => setDockHidden((value) => !value);
+  const setDockVisibility = useCallback((hidden: boolean) => {
+    if (dockHiddenRef.current === hidden) return;
+    dockHiddenRef.current = hidden;
+    setDockHidden(hidden);
+  }, []);
+
+  const toggleDock = () => {
+    if (atTopRef.current || atBottomRef.current) {
+      setDockVisibility(false);
+      return;
+    }
+    setDockVisibility(!dockHiddenRef.current);
+  };
 
   const exitAiMode = () => {
     setAiMode(false);
@@ -811,13 +831,42 @@ export default function ReaderScreen() {
 
   const onScroll = (event: any) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const y = contentOffset.y;
     metrics.current = {
-      y: contentOffset.y,
+      y,
       viewport: layoutMeasurement.height,
       content: contentSize.height,
     };
+    const maxY = Math.max(0, contentSize.height - layoutMeasurement.height);
+    const top = y <= 4;
+    const bottom = maxY <= 4 || y >= maxY - 4;
+    if (top !== atTopRef.current) {
+      atTopRef.current = top;
+      setAtTop(top);
+    }
+    if (bottom !== atBottomRef.current) {
+      atBottomRef.current = bottom;
+      setAtBottom(bottom);
+    }
+    if (top || bottom) {
+      setDockVisibility(false);
+    } else {
+      const delta = y - lastScrollYRef.current;
+      if (delta > 6) setDockVisibility(true);
+      else if (delta < -6) setDockVisibility(false);
+    }
+    lastScrollYRef.current = y;
     capturePosition();
   };
+
+  useEffect(() => {
+    atTopRef.current = true;
+    atBottomRef.current = false;
+    lastScrollYRef.current = 0;
+    setAtTop(true);
+    setAtBottom(false);
+    setDockVisibility(false);
+  }, [content?.chapterUid, setDockVisibility]);
 
   useEffect(() => {
     if (waitingLogin && !showLogin && status.loggedIn && uid !== undefined) {
@@ -931,14 +980,6 @@ export default function ReaderScreen() {
         onLayout={(event) => {
           metrics.current.viewport = event.nativeEvent.layout.height;
         }}>
-        {index > 0 ? (
-          <Pressable style={styles.chapterTop} onPress={goPrevious} hitSlop={12}>
-            <Text
-              style={[styles.chapterTip, { color: palette.faint }]}>
-              点这里回到上一章
-            </Text>
-          </Pressable>
-        ) : null}
         {chapter ? (
           <Pressable onPress={toggleDock}>
             <Text
@@ -1183,18 +1224,6 @@ export default function ReaderScreen() {
             {!blocks.length ? (
               <Text style={[styles.empty, { color: palette.faint }]}>—</Text>
             ) : null}
-            <Pressable
-              style={styles.chapterEnd}
-              hitSlop={12}
-              onPress={
-                index >= 0 && index < chapters.length - 1 ? goNext : undefined
-              }>
-              <Text style={[styles.chapterTip, { color: palette.faint }]}>
-                {index >= 0 && index < chapters.length - 1
-                  ? '点这里进入下一章'
-                  : '已是最后一章'}
-              </Text>
-            </Pressable>
           </Pressable>
         )}
       </ScrollView>
@@ -1291,6 +1320,16 @@ export default function ReaderScreen() {
               { backgroundColor: palette.paper, borderColor: palette.line },
             ]}>
             <IconButton
+              icon={ChevronLeft}
+              onPress={atTop && index > 0 ? goPrevious : undefined}
+              color={atTop && index > 0 ? colors.accent : palette.faint}
+              size={23}
+              style={[
+                styles.dockButton,
+                atTop && index > 0 ? styles.dockButtonActive : null,
+              ]}
+            />
+            <IconButton
               icon={List}
               onPress={() => setTocOpen(true)}
               color={palette.text}
@@ -1303,6 +1342,18 @@ export default function ReaderScreen() {
               color={palette.text}
               size={21}
               style={styles.dockButton}
+            />
+            <IconButton
+              icon={ChevronRight}
+              onPress={atBottom && index < chapters.length - 1 ? goNext : undefined}
+              color={atBottom && index < chapters.length - 1 ? colors.accent : palette.faint}
+              size={23}
+              style={[
+                styles.dockButton,
+                atBottom && index < chapters.length - 1
+                  ? styles.dockButtonActive
+                  : null,
+              ]}
             />
           </View>
         </View>
@@ -1517,6 +1568,9 @@ const styles = StyleSheet.create({
     width: 52,
     height: 52,
   },
+  dockButtonActive: {
+    backgroundColor: colors.selected,
+  },
   preloadLayer: {
     position: 'absolute',
     left: 0,
@@ -1546,25 +1600,6 @@ const styles = StyleSheet.create({
   chapterTitle: {
     lineHeight: 38,
     marginBottom: 26,
-  },
-  chapterTip: {
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    letterSpacing: 0.2,
-    textAlign: 'center',
-    alignSelf: 'center',
-  },
-  chapterTop: {
-    paddingTop: 6,
-    paddingBottom: 20,
-    alignItems: 'center',
-  },
-  chapterEnd: {
-    marginTop: 28,
-    marginBottom: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    alignItems: 'center',
   },
   loadPillLayer: {
     position: 'absolute',
