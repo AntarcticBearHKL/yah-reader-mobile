@@ -1203,8 +1203,6 @@ export default function ReaderScreen() {
         target={blurTarget}
         color={palette.paper}
         dark={settings.reader.theme === 'night'}
-        blurExtra={48}
-        fade={0}
       />
       {aiSummary.running && aiSummary.bookId === book.bookId ? (
         <View style={[styles.summaryProgress, { top: insets.top }]}>

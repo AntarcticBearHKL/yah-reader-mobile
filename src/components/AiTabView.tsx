@@ -827,12 +827,7 @@ export function AiTabView() {
             )}
           </ScrollView>
         </BlurTargetView>
-        <TopBlur
-          target={blurTarget}
-          color={colors.background}
-          blurExtra={48}
-          fade={0}
-        />
+        <TopBlur target={blurTarget} color={colors.background} />
 
         <Pressable
           onPress={startNewChat}

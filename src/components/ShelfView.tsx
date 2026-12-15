@@ -239,7 +239,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
         <View
           style={[
             styles.skeletonGrid,
-            { paddingTop: searchOpen ? 2 : insets.top + 56 },
+            { paddingTop: searchOpen ? 2 : insets.top + 12 },
           ]}>
           {[0, 1, 2, 3].map((index) => (
             <View
@@ -274,7 +274,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               contentContainerStyle={[
                 styles.list,
                 {
-                  paddingTop: searchOpen ? 2 : insets.top + 56,
+                  paddingTop: searchOpen ? 2 : insets.top + 12,
                   paddingBottom: 132 + insets.bottom,
                   flexGrow: allBooks.length ? 0 : 1,
                 },
@@ -295,7 +295,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
             contentContainerStyle={[
               styles.home,
               {
-                paddingTop: insets.top + 56,
+                paddingTop: insets.top + 12,
                 paddingBottom: 132 + insets.bottom,
               },
             ]}
@@ -350,12 +350,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
           </ScrollView>
         )}
       </BlurTargetView>
-      <TopBlur
-        target={blurTarget}
-        color={colors.background}
-        blurExtra={searchOpen ? 0 : 48}
-        fade={0}
-      />
+      <TopBlur target={blurTarget} color={colors.background} />
     </View>
   );
 }

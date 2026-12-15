@@ -36,7 +36,7 @@ export function TopBlur({
   target,
   color,
   dark = false,
-  fade = 34,
+  fade = 12,
   blurExtra = 0,
   bottomRadius = 12,
 }: {
@@ -57,8 +57,8 @@ export function TopBlur({
     if (target.current) setBlurReady(true);
   }, [target]);
 
-  const top = tintColor(color, dark ? 0.54 : 0.72);
-  const mid = tintColor(color, dark ? 0.28 : 0.3);
+  const top = tintColor(color, dark ? 0.34 : 0.3);
+  const mid = tintColor(color, dark ? 0.14 : 0.08);
   const clear = tintColor(color, 0);
 
   return (
@@ -85,7 +85,7 @@ export function TopBlur({
           <BlurView
             blurTarget={target}
             tint={dark ? 'dark' : 'light'}
-            intensity={dark ? 55 : 78}
+            intensity={dark ? 48 : 62}
             blurReductionFactor={1.1}
             blurMethod="dimezisBlurViewSdk31Plus"
             style={{ height: total, width: '100%' }}
