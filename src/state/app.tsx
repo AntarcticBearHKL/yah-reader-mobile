@@ -29,6 +29,7 @@ import { setBackgroundTask } from '@/lib/backgroundWork';
 import { AgentRunner } from '@/lib/agent';
 import { downloadedChapterUids } from '@/lib/chapterCache';
 import { cacheChapterImages } from '@/lib/imageCache';
+import { LlmError } from '@/lib/llm';
 import { isSummaryTarget, segmentChapter } from '@/lib/segment';
 import {
   summarizeBlocksWithLlm,
@@ -66,6 +67,7 @@ import type {
   Book,
   AiBookState,
   BookDetail,
+  BookDownloadState,
   Chapter,
   ChapterBlock,
   ChapterContent,
@@ -82,7 +84,35 @@ import type {
 
 const WEREAD_KEY = 'yah.weread.key';
 const LLM_KEY = 'yah.llm.key';
-const DEFAULT_LLM_KEY = process.env.EXPO_PUBLIC_LLM_API_KEY?.trim();
+
+/**
+ * Older builds injected the whole OpenCode credential JSON blob
+ * (`{"type":"key","key":"oc_..."}`) as the API key. Accept both shapes and
+ * migrate the stored key to the bare token so upgraded installs work.
+ */
+function normalizeLlmKey(raw: string | null | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  if (value.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(value) as { key?: unknown; apiKey?: unknown };
+      const token =
+        typeof parsed.key === 'string'
+          ? parsed.key.trim()
+          : typeof parsed.apiKey === 'string'
+            ? parsed.apiKey.trim()
+            : '';
+      if (token) return token;
+    } catch {
+      // Not a JSON credential blob; use the raw value.
+    }
+  }
+  return value;
+}
+
+const DEFAULT_LLM_KEY = normalizeLlmKey(
+  process.env.EXPO_PUBLIC_LLM_API_KEY
+);
 const COOKIE_URL = 'https://weread.qq.com/';
 const PENDING_LOGIN_KEY = 'yah.weread.pending-login';
 const PENDING_LOGIN_TTL = 4 * 60_000;
@@ -223,12 +253,7 @@ interface AppContextValue {
     at?: number;
     message?: string;
   };
-  preloadState: {
-    bookId: string;
-    done: number;
-    total: number;
-    running: boolean;
-  } | null;
+  downloads: BookDownloadState[];
   aiSummary: AiSummaryState;
   usageVersion: number;
   getBookUsage(bookId: string): Promise<BookUsage>;
@@ -257,8 +282,8 @@ interface AppContextValue {
   refreshNotebooks(): Promise<void>;
   loadBook(bookId: string, force?: boolean, full?: boolean): Promise<BookDetail | null>;
   getChapter(bookId: string, chapterUid: number, readerLink?: string): Promise<ChapterContent>;
-  preloadBook(bookId: string): Promise<void>;
-  cancelPreload(): void;
+  downloadBook(bookId: string): Promise<void>;
+  cancelDownloads(): void;
   updateReadingProgress(bookId: string, chapterUid: number): void;
   reportReadingTime(
     bookId: string,
@@ -303,8 +328,23 @@ function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const SUMMARY_CONCURRENCY = 4;
+const SUMMARY_CONCURRENCY = 6;
+const SUMMARY_BATCH_SIZE = 8;
 const SUMMARY_CANCELLED = Symbol('summary-cancelled');
+const MAX_DOWNLOAD_CONCURRENCY = 4;
+
+type DownloadJob = {
+  bookId: string;
+  title: string;
+  done: number;
+  total: number;
+  status: BookDownloadState['status'];
+  error?: string;
+  pending: Chapter[];
+  chapters: Chapter[];
+  readerLink?: string;
+  active: boolean;
+};
 
 function createLimiter(max: number) {
   let active = 0;
@@ -418,12 +458,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedBookId, setSelectedBookId] = useState<string | undefined>(undefined);
   const [stats, setStats] = useState<ReadingStats | null>(null);
-  const [preloadState, setPreloadState] = useState<{
-    bookId: string;
-    done: number;
-    total: number;
-    running: boolean;
-  } | null>(null);
+  const [downloads, setDownloads] = useState<BookDownloadState[]>([]);
   const [aiSummary, setAiSummary] = useState<AiSummaryState>({
     running: false,
     totalChapters: 0,
@@ -513,8 +548,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const notebooksLoadingRef = useRef(false);
   const bookPromisesRef = useRef(new Map<string, Promise<BookDetail | null>>());
   const chapterPromisesRef = useRef(new Map<string, Promise<ChapterContent>>());
-  const preloadRef = useRef<{ bookId?: string; active: boolean }>({ active: false });
+  const downloadJobsRef = useRef(new Map<string, DownloadJob>());
+  const downloadPendingRef = useRef(new Set<string>());
+  const downloadRunningRef = useRef(0);
+  const pumpDownloadsRef = useRef<() => void>(() => undefined);
   const statsLoadingRef = useRef(false);
+
+  const publishDownloads = useCallback(() => {
+    const jobs = [...downloadJobsRef.current.values()];
+    setDownloads(
+      jobs.map((job) => ({
+        bookId: job.bookId,
+        title: job.title,
+        done: job.done,
+        total: job.total,
+        status: job.status,
+        error: job.error,
+      }))
+    );
+
+    const running = jobs.filter((job) => job.status === 'running');
+    const queued = jobs.filter((job) => job.status === 'queued').length;
+    if (!running.length) {
+      void setBackgroundTask('download', null);
+      return;
+    }
+    const detail = running
+      .map((job) => `《${job.title.slice(0, 12)}》${job.done}/${job.total}`)
+      .join(' · ');
+    void setBackgroundTask('download', {
+      title:
+        running.length > 1
+          ? `正在下载 ${running.length} 本`
+          : `正在下载《${running[0].title}》`,
+      text: queued ? `${detail} · 排队 ${queued} 本` : detail,
+    });
+  }, []);
+
+  const cancelDownloads = useCallback(() => {
+    for (const job of downloadJobsRef.current.values()) job.active = false;
+    downloadJobsRef.current.clear();
+    publishDownloads();
+    void setBackgroundTask('download', null);
+  }, [publishDownloads]);
 
   const loadShelf = useCallback(
     async (force = false, silent = false) => {
@@ -1363,7 +1439,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       wereadKeyRef.current = wKey ?? undefined;
       setWereadKey(wKey ?? undefined);
-      let effectiveLlmKey = lKey ?? undefined;
+      let effectiveLlmKey = normalizeLlmKey(lKey);
+      if (effectiveLlmKey && effectiveLlmKey !== lKey) {
+        await SecureStore.setItemAsync(LLM_KEY, effectiveLlmKey).catch(
+          () => undefined
+        );
+      }
       if (!effectiveLlmKey && DEFAULT_LLM_KEY) {
         effectiveLlmKey = DEFAULT_LLM_KEY;
         await SecureStore.setItemAsync(LLM_KEY, DEFAULT_LLM_KEY).catch(() => undefined);
@@ -1464,8 +1545,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setAgent(EMPTY_AGENT);
     setAgentOpen(false);
     setStats(null);
-    preloadRef.current = { active: false };
-    setPreloadState(null);
+    cancelDownloads();
     const nextStatus: WeReadStatus = { loggedIn: false, hasApiKey: false };
     setStatus(nextStatus);
     setShowLogin(true);
@@ -1487,7 +1567,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setChecking(false);
     bootstrappedRef.current = true;
     webLoginActiveRef.current = false;
-  }, [setAgent, setDetail, setNotebooks, setShelf, setStatus, weread]);
+  }, [cancelDownloads, setAgent, setDetail, setNotebooks, setShelf, setStatus, weread]);
 
   const clearAllData = useCallback(async () => {
     await logout();
@@ -1726,6 +1806,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let doneBlocks = 0;
       let failedBlocks = 0;
       let doneChapters = 0;
+      let fatalError: string | undefined;
       void setBackgroundTask('summary', {
         title: `正在摘要《${detail.book.title}》`,
         text: `0/${selected.length} 章`,
@@ -1848,10 +1929,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   text: block.text ?? '',
                 })),
                 settingsRef.current.llm,
-                apiKey
+                apiKey,
+                {
+                  onUsage: (usage) =>
+                    recordUsage('summary', bookId, usage),
+                }
               );
             });
-            await recordUsage('summary', bookId, result.usage);
             const drafts = result.drafts;
             const byId = new Map(drafts.map((draft) => [draft.blockId, draft]));
             const missingDrafts: ChapterBlock[] = [];
@@ -1882,20 +1966,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
             }
           } catch (error) {
             if (error === SUMMARY_CANCELLED) return;
-            if (batch.length <= 1) {
-              failedBlocks += 1;
+            if (
+              error instanceof LlmError &&
+              (error.status === 401 || error.status === 403)
+            ) {
+              fatalError = `模型 API Key 无效或已过期，请在「我的 → 模型」重新填写（${error.message}）`;
+              aiCancelRef.current = true;
               return;
             }
-            const middle = Math.ceil(batch.length / 2);
-            await runBatch(batch.slice(0, middle));
-            await runBatch(batch.slice(middle));
+            // Only malformed / truncated model output benefits from splitting
+            // the batch. HTTP, auth and network failures are not fixed by
+            // sending seven more doomed requests.
+            if (batch.length > 1 && !(error instanceof LlmError)) {
+              const middle = Math.ceil(batch.length / 2);
+              await runBatch(batch.slice(0, middle));
+              await runBatch(batch.slice(middle));
+              return;
+            }
+            failedBlocks += 1;
           }
         };
 
         const batches: Promise<void>[] = [];
-        for (let offset = 0; offset < missing.length; offset += 4) {
+        for (let offset = 0; offset < missing.length; offset += SUMMARY_BATCH_SIZE) {
           batches.push(
-            runBatch(missing.slice(offset, offset + 4)).then(() =>
+            runBatch(missing.slice(offset, offset + SUMMARY_BATCH_SIZE)).then(() =>
               publishProgress()
             )
           );
@@ -1928,10 +2023,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
                     chapter.title,
                     summaries,
                     settingsRef.current.llm,
-                    apiKey
+                    apiKey,
+                    {
+                      onUsage: (usage) =>
+                        recordUsage('summary', bookId, usage),
+                    }
                   );
                 });
-                await recordUsage('summary', bookId, result.usage);
                 const chapterSummary: ChapterSummary = {
                   overview: result.draft.overview,
                   updatedAt: Date.now(),
@@ -1940,12 +2038,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 await dbDelete(`csx:${bookId}:${chapter.chapterUid}`);
               } catch (error) {
                 if (error === SUMMARY_CANCELLED) return;
+                if (
+                  error instanceof LlmError &&
+                  (error.status === 401 || error.status === 403)
+                ) {
+                  fatalError = `模型 API Key 无效或已过期，请在「我的 → 模型」重新填写（${error.message}）`;
+                  aiCancelRef.current = true;
+                  return;
+                }
                 failedBlocks += 1;
               }
             }
           }
         }
 
+        if (aiCancelRef.current) return;
         finishChapter();
       };
 
@@ -1968,69 +2075,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setAiSummary((previous) => ({
         ...previous,
         running: false,
-        error: aiCancelRef.current
-          ? '已取消总结。'
-          : failedBlocks > 0
-            ? `${failedBlocks} 段总结失败，重新开始会跳过已成功的段落。`
-            : undefined,
+        error:
+          fatalError ??
+          (aiCancelRef.current
+            ? '已取消总结。'
+            : failedBlocks > 0
+              ? `${failedBlocks} 段总结失败，重新开始会跳过已成功的段落。`
+              : undefined),
       }));
       void setBackgroundTask('summary', null);
     },
     [getChapter, loadBook, recordUsage]
   );
 
-  const preloadBook = useCallback(
-    async (bookId: string) => {
-      const detail = await loadBook(bookId);
-      if (!detail || !detail.chapters.length || detail.book.imported) return;
-      const book = detail.book;
-      const currentIndex = detail.chapters.findIndex(
-        (chapter) => chapter.chapterUid === detail.progress?.chapterUid
-      );
-      const ordered =
-        currentIndex > 0
-          ? [
-              ...detail.chapters.slice(currentIndex),
-              ...detail.chapters.slice(0, currentIndex),
-            ]
-          : detail.chapters;
-      const downloaded = await downloadedChapterUids(bookId);
-      const pending = ordered.filter(
-        (chapter) => !downloaded.has(chapter.chapterUid)
-      );
-      const total = detail.chapters.length;
-      let done = total - pending.length;
-      preloadRef.current = { bookId, active: pending.length > 0 };
-      setPreloadState({
-        bookId,
-        done,
-        total,
-        running: pending.length > 0,
-      });
-      if (!pending.length) return;
-      void setBackgroundTask('download', {
-        title: `正在下载《${book.title}》`,
-        text: `${done}/${total} 章`,
-      });
+  const runDownloadJob = useCallback(
+    async (job: DownloadJob) => {
+      job.status = 'running';
+      publishDownloads();
       let cursor = 0;
       const run = async () => {
-        while (preloadRef.current.active && preloadRef.current.bookId === bookId) {
+        while (job.active) {
           const index = cursor;
           cursor += 1;
-          if (index >= pending.length) return;
-          const chapter = pending[index];
+          if (index >= job.pending.length) return;
+          const chapter = job.pending[index];
           try {
-            await getChapter(bookId, chapter.chapterUid, book.readerLink);
-            done += 1;
-            setPreloadState((previous) =>
-              previous && previous.bookId === bookId
-                ? { ...previous, done }
-                : previous
-            );
-            void setBackgroundTask('download', {
-              title: `正在下载《${book.title}》`,
-              text: `${done}/${total} 章`,
-            });
+            await getChapter(job.bookId, chapter.chapterUid, job.readerLink);
+            if (!job.active) return;
+            job.done += 1;
+            publishDownloads();
           } catch {
             // Keep going; a failed chapter stays pending for the next run.
           }
@@ -2038,28 +2111,116 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       };
       await Promise.all([run(), run()]);
-      const finalDownloaded = await downloadedChapterUids(bookId);
-      done = detail.chapters.filter((chapter) =>
+      if (!job.active) return;
+      const finalDownloaded = await downloadedChapterUids(job.bookId);
+      job.done = job.chapters.filter((chapter) =>
         finalDownloaded.has(chapter.chapterUid)
       ).length;
-      await dbDelete(`sumscan:${bookId}`);
-      setPreloadState((previous) =>
-        previous && previous.bookId === bookId
-          ? { ...previous, done, running: false }
-          : previous
-      );
-      void setBackgroundTask('download', null);
+      job.status = job.done >= job.total ? 'done' : 'failed';
+      job.error =
+        job.status === 'failed'
+          ? `${Math.max(0, job.total - job.done)} 章未下载，可再点下载`
+          : undefined;
+      await dbDelete(`sumscan:${job.bookId}`);
+      publishDownloads();
     },
-    [getChapter, loadBook]
+    [getChapter, publishDownloads]
   );
 
-  const cancelPreload = useCallback(() => {
-    preloadRef.current = { ...preloadRef.current, active: false };
-    setPreloadState((previous) =>
-      previous ? { ...previous, running: false } : previous
+  const pumpDownloads = useCallback(() => {
+    const limit = Math.max(
+      1,
+      Math.min(
+        MAX_DOWNLOAD_CONCURRENCY,
+        Math.floor(settingsRef.current.reading.downloadConcurrency) || 1
+      )
     );
-    void setBackgroundTask('download', null);
-  }, []);
+    while (downloadRunningRef.current < limit) {
+      let next: DownloadJob | undefined;
+      for (const job of downloadJobsRef.current.values()) {
+        if (job.status === 'queued') {
+          next = job;
+          break;
+        }
+      }
+      if (!next) break;
+      next.status = 'running';
+      downloadRunningRef.current += 1;
+      publishDownloads();
+      void runDownloadJob(next)
+        .catch(() => undefined)
+        .finally(() => {
+          downloadRunningRef.current = Math.max(
+            0,
+            downloadRunningRef.current - 1
+          );
+          publishDownloads();
+          pumpDownloadsRef.current();
+        });
+    }
+  }, [publishDownloads, runDownloadJob]);
+
+  useEffect(() => {
+    pumpDownloadsRef.current = pumpDownloads;
+  }, [pumpDownloads]);
+
+  useEffect(() => {
+    pumpDownloadsRef.current();
+  }, [settings.reading.downloadConcurrency]);
+
+  const downloadBook = useCallback(
+    async (bookId: string) => {
+      const existing = downloadJobsRef.current.get(bookId);
+      if (
+        downloadPendingRef.current.has(bookId) ||
+        existing?.status === 'queued' ||
+        existing?.status === 'running'
+      ) {
+        return;
+      }
+      if (existing) downloadJobsRef.current.delete(bookId);
+      downloadPendingRef.current.add(bookId);
+      try {
+        const cached = await dbGet<BookDetail>(`book:${bookId}`);
+        const detail =
+          cached?.book.bookId === bookId && cached.chapters.length
+            ? cached
+            : await loadBook(bookId);
+        if (!detail || !detail.chapters.length || detail.book.imported) return;
+        const currentIndex = detail.chapters.findIndex(
+          (chapter) => chapter.chapterUid === detail.progress?.chapterUid
+        );
+        const ordered =
+          currentIndex > 0
+            ? [
+                ...detail.chapters.slice(currentIndex),
+                ...detail.chapters.slice(0, currentIndex),
+              ]
+            : detail.chapters;
+        const downloaded = await downloadedChapterUids(bookId);
+        const pending = ordered.filter(
+          (chapter) => !downloaded.has(chapter.chapterUid)
+        );
+        const job: DownloadJob = {
+          bookId,
+          title: detail.book.title,
+          done: detail.chapters.length - pending.length,
+          total: detail.chapters.length,
+          status: pending.length ? 'queued' : 'done',
+          pending,
+          chapters: detail.chapters,
+          readerLink: detail.book.readerLink,
+          active: true,
+        };
+        downloadJobsRef.current.set(bookId, job);
+        publishDownloads();
+        if (job.status === 'queued') pumpDownloadsRef.current();
+      } finally {
+        downloadPendingRef.current.delete(bookId);
+      }
+    },
+    [loadBook, publishDownloads]
+  );
 
   const updateReadingProgress = useCallback(
     (bookId: string, chapterUid: number) => {
@@ -2205,7 +2366,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const updateSettings = useCallback(async (patch: SettingsPatch) => {
-    const incoming = patch.llm?.apiKey?.trim();
+    const incoming = normalizeLlmKey(patch.llm?.apiKey);
     if (incoming) {
       await SecureStore.setItemAsync(LLM_KEY, incoming);
       llmKeyRef.current = incoming;
@@ -2513,7 +2674,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       agentBook,
       customFonts,
       readingSync,
-      preloadState,
+      downloads,
       aiSummary,
       usageVersion,
       getBookUsage,
@@ -2536,8 +2697,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshNotebooks: () => loadNotebooks(true),
       loadBook,
       getChapter,
-      preloadBook,
-      cancelPreload,
+      downloadBook,
+      cancelDownloads,
       updateReadingProgress,
       reportReadingTime,
       importBook,
@@ -2589,8 +2750,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       detail,
       detailLoading,
       getChapter,
-      preloadBook,
-      cancelPreload,
+      downloadBook,
+      cancelDownloads,
       importBook,
       loadBook,
       loadNotebooks,
@@ -2613,9 +2774,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       qrExpired,
       webLoginDetected,
       readingSync,
-      preloadState,
-      preloadBook,
-      cancelPreload,
+      downloads,
+      downloadBook,
+      cancelDownloads,
       refreshQr,
       refreshWereadKey,
       relogin,

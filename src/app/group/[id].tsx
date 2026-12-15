@@ -1,6 +1,6 @@
 import { BlurTargetView } from 'expo-blur';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft } from 'lucide-react-native';
+import { ArrowLeft, Check, Download } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -27,7 +27,7 @@ export default function ShelfGroupScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { shelf, loadBook } = useApp();
+  const { shelf, loadBook, downloads, downloadBook } = useApp();
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const blurTarget = useRef<ViewInstance>(null);
   const archiveId = Number(id);
@@ -61,25 +61,57 @@ export default function ShelfGroupScreen() {
         <FlatList
           data={data}
           keyExtractor={(item) => item.bookId}
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => openBook(item)}
-              style={({ pressed }) => [
-                styles.row,
-                pressed ? styles.pressed : null,
-              ]}>
-              <Cover book={item} size="sm" />
-              <View style={styles.rowMain}>
-                <Text style={styles.title} numberOfLines={2}>
-                  {item.title}
-                </Text>
-                <Text style={styles.meta} numberOfLines={1}>
-                  {item.author}
-                  {item.progress !== undefined ? ` · ${item.progress}%` : ''}
-                </Text>
+          renderItem={({ item }) => {
+            const download = downloads.find(
+              (entry) => entry.bookId === item.bookId
+            );
+            const status = download?.status;
+            return (
+              <View style={styles.row}>
+                <Pressable
+                  onPress={() => openBook(item)}
+                  style={({ pressed }) => [
+                    styles.rowTap,
+                    pressed ? styles.pressed : null,
+                  ]}>
+                  <Cover book={item} size="sm" />
+                  <View style={styles.rowMain}>
+                    <Text style={styles.title} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                    <Text style={styles.meta} numberOfLines={1}>
+                      {item.author}
+                      {item.progress !== undefined ? ` · ${item.progress}%` : ''}
+                    </Text>
+                  </View>
+                </Pressable>
+                {item.imported ? null : (
+                  <Pressable
+                    onPress={() => void downloadBook(item.bookId)}
+                    hitSlop={8}
+                    disabled={
+                      status === 'running' ||
+                      status === 'queued' ||
+                      status === 'done'
+                    }
+                    style={({ pressed }) => [
+                      styles.downloadButton,
+                      pressed ? styles.pressed : null,
+                    ]}>
+                    {status === 'running' ? (
+                      <ActivityIndicator size="small" color={colors.accent} />
+                    ) : status === 'queued' ? (
+                      <Text style={styles.downloadQueued}>排队</Text>
+                    ) : status === 'done' ? (
+                      <Check size={16} color={colors.toolResult} strokeWidth={2} />
+                    ) : (
+                      <Download size={16} color={colors.dim} strokeWidth={1.8} />
+                    )}
+                  </Pressable>
+                )}
               </View>
-            </Pressable>
-          )}
+            );
+          }}
           ListHeaderComponent={
             <View style={[styles.header, { paddingTop: insets.top + 56 }]}>
               <Pressable
@@ -183,9 +215,26 @@ const styles = StyleSheet.create({
     minHeight: 76,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.line,
+  },
+  rowTap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    minWidth: 0,
+  },
+  downloadButton: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  downloadQueued: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9.5,
   },
   rowMain: {
     flex: 1,

@@ -64,8 +64,8 @@ export default function BookScreen() {
     detail,
     detailLoading,
     loadBook,
-    preloadState,
-    preloadBook,
+    downloads,
+    downloadBook,
     aiSummary,
     startAiSummary,
     cancelAiSummary,
@@ -101,6 +101,7 @@ export default function BookScreen() {
     () => (detail?.book.bookId === id ? detail.chapters : []),
     [detail, id]
   );
+  const bookDownload = downloads.find((item) => item.bookId === id);
   const progress = detail?.book.bookId === id ? detail.progress : undefined;
   const displaySpot: ReadingSpot | null =
     readingSpot ??
@@ -190,8 +191,8 @@ export default function BookScreen() {
     };
   }, [
     book?.bookId,
-    preloadState?.done,
-    preloadState?.running,
+    bookDownload?.done,
+    bookDownload?.status,
     aiSummary.doneChapters,
     aiSummary.running,
   ]);
@@ -233,20 +234,18 @@ export default function BookScreen() {
     );
   }
 
-  const bookPreload = preloadState?.bookId === book.bookId ? preloadState : null;
-  const preloading = Boolean(bookPreload?.running);
+  const preloading = bookDownload?.status === 'running';
+  const queued = bookDownload?.status === 'queued';
   const downloadedChapters = book.imported
     ? chapters.length
     : chapters.filter((chapter) => downloadedUids.has(chapter.chapterUid)).length;
-  const downloadTotal = bookPreload?.total ?? chapters.length;
-  const downloadDone = preloading
-    ? bookPreload?.done ?? downloadedChapters
-    : Math.max(downloadedChapters, bookPreload?.done ?? 0);
+  const downloadTotal = Math.max(chapters.length, bookDownload?.total ?? 0);
+  const downloadDone = Math.max(downloadedChapters, bookDownload?.done ?? 0);
   const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
-  const liveSummarizedChapters = Math.max(
-    summarizedUids.size,
-    aiSummary.bookId === book.bookId ? aiSummary.doneChapters : 0
-  );
+  const liveSummarizedChapters =
+    aiSummary.running && aiSummary.bookId === book.bookId
+      ? Math.max(summarizedUids.size, aiSummary.doneChapters)
+      : summarizedUids.size;
   const partialChapters = Math.max(
     0,
     partialUids.size - liveSummarizedChapters
@@ -270,8 +269,8 @@ export default function BookScreen() {
         )
       : 0;
   const toggleDownload = () => {
-    if (downloadComplete || preloading) return;
-    void preloadBook(book.bookId);
+    if (downloadComplete || preloading || queued) return;
+    void downloadBook(book.bookId);
   };
   const showSummaryProgress = () => {
     Alert.alert(
@@ -404,7 +403,7 @@ export default function BookScreen() {
         <View style={styles.bookActions}>
           {!book.imported ? (
             <Pressable
-              disabled={downloadComplete || preloading}
+              disabled={downloadComplete || preloading || queued}
               onPress={toggleDownload}
               style={({ pressed }) => [
                 styles.bookAction,
@@ -418,9 +417,13 @@ export default function BookScreen() {
               <Text style={[styles.bookActionText, styles.bookActionLabel]}>
                 {downloadComplete
                   ? '下载完'
-                  : preloading
-                    ? `下载中 ${downloadPercent}%`
-                    : '下载'}
+                  : queued
+                    ? '排队中'
+                    : preloading
+                      ? `下载中 ${downloadPercent}%`
+                      : bookDownload?.status === 'failed'
+                        ? `继续下载 ${downloadPercent}%`
+                        : '下载'}
               </Text>
             </Pressable>
           ) : null}
@@ -455,6 +458,10 @@ export default function BookScreen() {
             </Text>
           </Pressable>
         </View>
+
+        {aiSummary.bookId === book.bookId && aiSummary.error ? (
+          <Text style={styles.summaryError}>{aiSummary.error}</Text>
+        ) : null}
 
         <View style={styles.costBlock}>
           <SectionLabel>AI 成本</SectionLabel>
@@ -687,6 +694,13 @@ const styles = StyleSheet.create({
   },
   bookActionDone: {
     opacity: 0.72,
+  },
+  summaryError: {
+    color: colors.error,
+    fontFamily: fonts.regular,
+    fontSize: 11,
+    lineHeight: 17,
+    marginTop: -8,
   },
   costBlock: {
     gap: 8,

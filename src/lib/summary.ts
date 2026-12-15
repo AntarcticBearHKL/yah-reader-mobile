@@ -20,6 +20,15 @@ export interface ChapterSummaryResult {
   usage?: unknown;
 }
 
+export interface SummaryHooks {
+  /**
+   * Called as soon as the model replies, before parsing. A malformed reply
+   * still cost tokens, so usage must be recorded even when the summary itself
+   * is rejected.
+   */
+  onUsage?: (usage: unknown) => void | Promise<unknown>;
+}
+
 const BLOCK_SYSTEM_PROMPT = `你是阅读助手。为输入里的每个自然段写一条中文摘要。
 
 只输出 JSON 数组，不要 Markdown，不要代码块：
@@ -86,7 +95,7 @@ function summarySettings(base: LlmSettings): LlmSettings {
   return {
     ...base,
     temperature: 0.2,
-    maxTokens: 2000,
+    maxTokens: 3000,
     maxToolCalls: 1,
   };
 }
@@ -94,7 +103,8 @@ function summarySettings(base: LlmSettings): LlmSettings {
 export async function summarizeBlocksWithLlm(
   blocks: Array<{ blockId: string; text: string }>,
   settings: LlmSettings,
-  apiKey: string
+  apiKey: string,
+  hooks: SummaryHooks = {}
 ): Promise<BlockSummaryResult> {
   if (!apiKey.trim()) throw new Error('没有配置模型 API Key');
   if (!blocks.length) return { drafts: [] };
@@ -106,7 +116,10 @@ export async function summarizeBlocksWithLlm(
     { role: 'system', content: BLOCK_SYSTEM_PROMPT },
     { role: 'user', content: JSON.stringify(payload) },
   ];
-  const result = await chat(summarySettings(settings), apiKey, messages, []);
+  const result = await chat(summarySettings(settings), apiKey, messages, [], {
+    reasoningEffort: 'none',
+  });
+  await hooks.onUsage?.(result.usage);
   const parsed = parseJson<any>(result.content);
   const items = Array.isArray(parsed)
     ? parsed
@@ -128,7 +141,8 @@ export async function summarizeChapterWithLlm(
   title: string,
   summaries: BlockSummaryDraft[],
   settings: LlmSettings,
-  apiKey: string
+  apiKey: string,
+  hooks: SummaryHooks = {}
 ): Promise<ChapterSummaryResult> {
   if (!apiKey.trim()) throw new Error('没有配置模型 API Key');
   const payload = {
@@ -142,7 +156,10 @@ export async function summarizeChapterWithLlm(
     { role: 'system', content: CHAPTER_SYSTEM_PROMPT },
     { role: 'user', content: JSON.stringify(payload) },
   ];
-  const result = await chat(summarySettings(settings), apiKey, messages, []);
+  const result = await chat(summarySettings(settings), apiKey, messages, [], {
+    reasoningEffort: 'none',
+  });
+  await hooks.onUsage?.(result.usage);
   const parsed = parseJson<any>(result.content);
   return {
     draft: {

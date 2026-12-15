@@ -54,7 +54,7 @@ export function AiSummarySheet({
     settings,
     getBookUsage,
     usageVersion,
-    preloadState,
+    downloads,
   } = useApp();
   const { height } = useWindowDimensions();
   const [chapterCount, setChapterCount] = useState(1);
@@ -82,6 +82,7 @@ export function AiSummarySheet({
   const running = aiSummary.running && aiSummary.bookId === bookId;
   const busy = aiSummary.running;
   const hasKey = settings.llm.hasApiKey;
+  const bookDownload = downloads.find((item) => item.bookId === bookId);
 
   useEffect(() => {
     if (!visible) return;
@@ -121,8 +122,8 @@ export function AiSummarySheet({
     bookId,
     imported,
     chapters,
-    preloadState?.done,
-    preloadState?.running,
+    bookDownload?.done,
+    bookDownload?.status,
   ]);
 
   const start = async () => {
@@ -160,7 +161,7 @@ export function AiSummarySheet({
         </View>
         <Text style={styles.description}>
           {wholeBook
-            ? '从第 1 章到最后一章，最多 4 路并发总结。开始前不会调用模型；已经总结过的段落会跳过，章概要会重新生成。摘要直接排进正文，左侧有一条细线标记。'
+            ? '从第 1 章到最后一章，最多 6 路并发总结。开始前不会调用模型；已经总结过的段落会跳过，章概要会重新生成。摘要直接排进正文，左侧有一条细线标记。'
             : '只总结你选定的范围。开始前不会调用模型；生成后摘要直接排进正文，和原文同一版式，左侧有一条细线标记。点摘要段落可换成原文，再点回摘要。少于 60 字的短段落保留原文，不生成总结。'}
         </Text>
 
@@ -271,17 +272,27 @@ export function AiSummarySheet({
                   styles.progressFill,
                   {
                     width: `${
-                      aiSummary.totalBlocks
-                        ? Math.min(100, (aiSummary.doneBlocks / aiSummary.totalBlocks) * 100)
-                        : Math.min(
+                      aiSummary.totalChapters
+                        ? Math.min(
                             100,
-                            (aiSummary.doneChapters / Math.max(1, aiSummary.totalChapters)) * 100
+                            (aiSummary.doneChapters /
+                              Math.max(1, aiSummary.totalChapters)) *
+                              100
                           )
+                        : aiSummary.totalBlocks
+                          ? Math.min(
+                              100,
+                              (aiSummary.doneBlocks / aiSummary.totalBlocks) * 100
+                            )
+                          : 0
                     }%`,
                   },
                 ]}
               />
             </View>
+            <Text style={styles.progressCount}>
+              已花费 {formatCostCny(summarySpent)} · 完成 {aiSummary.doneBlocks} 段
+            </Text>
             <Pressable
               onPress={cancelAiSummary}
               style={({ pressed }) => [styles.cancel, pressed ? styles.pressed : null]}>

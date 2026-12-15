@@ -4,6 +4,7 @@ import {
   Bookmark,
   Check,
   ChevronRight,
+  Download,
   KeyRound,
   LogOut,
   QrCode,
@@ -28,7 +29,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ReaderSettingsSheet } from '@/components/ReaderSettingsSheet';
-import { Brand, IconButton, SectionLabel } from '@/components/ui';
+import { Brand, Chip, IconButton, SectionLabel } from '@/components/ui';
 import { dbClearChapters } from '@/lib/db';
 import { formatHours } from '@/lib/format';
 import {
@@ -340,6 +341,34 @@ export function SettingsView() {
           </Pressable>
         </View>
 
+        <SectionLabel>下载</SectionLabel>
+        <View style={styles.list}>
+          <View style={[styles.row, styles.rowNoBorder]}>
+            <Download size={17} color={colors.dim} strokeWidth={1.8} />
+            <Text style={styles.rowLabel}>同时下载</Text>
+            <Text style={styles.rowValue}>
+              {settings.reading.downloadConcurrency} 本
+            </Text>
+          </View>
+          <View style={styles.chipsRow}>
+            {[1, 2, 3, 4].map((value) => (
+              <Chip
+                key={value}
+                label={`${value} 本`}
+                active={settings.reading.downloadConcurrency === value}
+                onPress={() =>
+                  void updateSettings({
+                    reading: { downloadConcurrency: value },
+                  })
+                }
+              />
+            ))}
+          </View>
+          <Text style={styles.hint}>
+            同时下载这么多本，超出的会自动排队；锁屏和切到后台后继续下载。
+          </Text>
+        </View>
+
         <Text style={styles.version}>WeRead 0.1.0</Text>
       </ScrollView>
       <ReaderSettingsSheet visible={readerOpen} onClose={() => setReaderOpen(false)} />
@@ -509,6 +538,22 @@ const styles = StyleSheet.create({
   },
   list: {
     marginTop: -6,
+  },
+  rowNoBorder: {
+    borderBottomWidth: 0,
+  },
+  chipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 4,
+    paddingBottom: 4,
+  },
+  hint: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9.5,
+    lineHeight: 15,
+    paddingBottom: 6,
   },
   version: {
     marginTop: 4,

@@ -341,7 +341,20 @@ export interface ReadingSettings {
   includePublicReviews: boolean;
   autoSync: boolean;
   syncReadingTime: boolean;
+  downloadConcurrency: number;
 }
+
+export type DownloadStatus = 'queued' | 'running' | 'done' | 'failed';
+
+export interface BookDownloadState {
+  bookId: string;
+  title: string;
+  done: number;
+  total: number;
+  status: DownloadStatus;
+  error?: string;
+}
+
 
 export interface ReaderPreferences {
   fontSize: number;

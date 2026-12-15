@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     includePublicReviews: true,
     autoSync: true,
     syncReadingTime: true,
+    downloadConcurrency: 2,
   },
   reader: {
     fontSize: 17,

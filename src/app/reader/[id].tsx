@@ -104,13 +104,14 @@ export default function ReaderScreen() {
     showLogin,
     status,
     shelf,
-    preloadState,
+    downloads,
     aiSummary,
     cancelAiSummary,
   } = useApp();
 
   const bookDetail = detail?.book.bookId === id ? detail : null;
   const book = bookDetail?.book;
+  const bookDownload = downloads.find((item) => item.bookId === id);
   const shelfBook = shelf?.books.find((item) => item.bookId === id);
   const chapters = useMemo(() => bookDetail?.chapters ?? [], [bookDetail]);
   const [uid, setUid] = useState<number | undefined>(undefined);
@@ -297,7 +298,8 @@ export default function ReaderScreen() {
     };
   }, [
     book?.bookId,
-    preloadState?.done,
+    bookDownload?.done,
+    bookDownload?.status,
     tocOpen,
     aiSummary.doneChapters,
     aiSummary.running,
@@ -1212,12 +1214,19 @@ export default function ReaderScreen() {
               {
                 backgroundColor: colors.accent,
                 width: `${
-                  aiSummary.totalBlocks
-                    ? Math.min(100, (aiSummary.doneBlocks / aiSummary.totalBlocks) * 100)
-                    : Math.min(
+                  aiSummary.totalChapters
+                    ? Math.min(
                         100,
-                        (aiSummary.doneChapters / Math.max(1, aiSummary.totalChapters)) * 100
+                        (aiSummary.doneChapters /
+                          Math.max(1, aiSummary.totalChapters)) *
+                          100
                       )
+                    : aiSummary.totalBlocks
+                      ? Math.min(
+                          100,
+                          (aiSummary.doneBlocks / aiSummary.totalBlocks) * 100
+                        )
+                      : 0
                 }%`,
               },
             ]}
@@ -1246,7 +1255,8 @@ export default function ReaderScreen() {
         </View>
       ) : null}
 
-      {preloadState?.bookId === book.bookId && preloadState.running ? (
+      {bookDownload &&
+      (bookDownload.status === 'running' || bookDownload.status === 'queued') ? (
         <View
           pointerEvents="none"
           style={[
@@ -1259,11 +1269,15 @@ export default function ReaderScreen() {
               { backgroundColor: palette.paper, borderColor: palette.line },
             ]}>
             <Text style={[styles.preloadText, { color: palette.soft }]}>
-              正在预加载{' '}
-              {preloadState.total
-                ? Math.round((preloadState.done / preloadState.total) * 100)
-                : 0}
-              % · {preloadState.done}/{preloadState.total} 章
+              {bookDownload.status === 'queued'
+                ? '等待下载 · 已排队'
+                : `正在下载 ${
+                    bookDownload.total
+                      ? Math.round(
+                          (bookDownload.done / bookDownload.total) * 100
+                        )
+                      : 0
+                  }% · ${bookDownload.done}/${bookDownload.total} 章`}
             </Text>
           </View>
         </View>
