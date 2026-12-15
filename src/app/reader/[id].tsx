@@ -164,6 +164,13 @@ export default function ReaderScreen() {
   const currentPosition = useRef<CapturedPosition | null>(null);
   const restoreTarget = useRef<RestoreTarget | null>(null);
   const restorePending = useRef<RestoreTarget | null>(null);
+  const summaryAnchorRef = useRef<{
+    blockIndex: number;
+    mode: 'top' | 'bottom';
+    screenOffset: number;
+    expiresAt: number;
+  } | null>(null);
+  const summaryAnchorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const positionSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const palette = readerPalettes[settings.reader.theme];
   const readingTop = Math.max(insets.top + 10, settings.reader.marginTop);
@@ -868,6 +875,49 @@ export default function ReaderScreen() {
     setDockVisibility(false);
   }, [content?.chapterUid, setDockVisibility]);
 
+  const beginSummaryToggle = (blockIndex: number, expanding: boolean) => {
+    const rect = blockRects.current.get(blockIndex);
+    if (!rect || wrapperY.current <= 0) {
+      summaryAnchorRef.current = null;
+      return;
+    }
+    const scrollY = metrics.current.y;
+    const contentTop = wrapperY.current + rect.y;
+    const topScreen = contentTop - scrollY;
+    const mode: 'top' | 'bottom' = !expanding && topScreen < 0 ? 'bottom' : 'top';
+    const anchor = {
+      blockIndex,
+      mode,
+      screenOffset:
+        mode === 'top' ? topScreen : contentTop + rect.height - scrollY,
+      expiresAt: Date.now() + 900,
+    };
+    summaryAnchorRef.current = anchor;
+    if (summaryAnchorTimer.current) clearTimeout(summaryAnchorTimer.current);
+    summaryAnchorTimer.current = setTimeout(() => {
+      if (summaryAnchorRef.current === anchor) summaryAnchorRef.current = null;
+    }, 900);
+  };
+
+  const applySummaryAnchor = (blockIndex: number, y: number, height: number) => {
+    const anchor = summaryAnchorRef.current;
+    if (!anchor || anchor.blockIndex !== blockIndex) return;
+    if (Date.now() > anchor.expiresAt || wrapperY.current <= 0) {
+      summaryAnchorRef.current = null;
+      return;
+    }
+    const contentTop = wrapperY.current + y;
+    const targetY =
+      anchor.mode === 'top'
+        ? contentTop - anchor.screenOffset
+        : contentTop + height - anchor.screenOffset;
+    const nextY = Math.max(0, targetY);
+    if (Math.abs(nextY - metrics.current.y) > 0.5) {
+      metrics.current.y = nextY;
+      scrollRef.current?.scrollTo({ y: nextY, animated: false });
+    }
+  };
+
   useEffect(() => {
     if (waitingLogin && !showLogin && status.loggedIn && uid !== undefined) {
       setWaitingLogin(false);
@@ -1120,10 +1170,9 @@ export default function ReaderScreen() {
                 );
               }
               const paragraphLayout = (event: any) => {
-                blockRects.current.set(blockIndex, {
-                  y: event.nativeEvent.layout.y,
-                  height: event.nativeEvent.layout.height,
-                });
+                const { y, height } = event.nativeEvent.layout;
+                blockRects.current.set(blockIndex, { y, height });
+                applySummaryAnchor(blockIndex, y, height);
                 tryRestorePosition();
               };
               const blockKey = block.blockId ?? String(blockIndex);
@@ -1132,6 +1181,7 @@ export default function ReaderScreen() {
                 if (summary?.gist) {
                   const expanded = expandedBlocks.has(blockKey);
                   const toggleExpanded = () => {
+                    beginSummaryToggle(blockIndex, !expanded);
                     setExpandedBlocks((previous) => {
                       const next = new Set(previous);
                       if (next.has(blockKey)) next.delete(blockKey);
