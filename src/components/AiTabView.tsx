@@ -1,3 +1,4 @@
+import { BlurTargetView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
@@ -20,9 +21,11 @@ import {
   Text,
   TextInput,
   View,
+  type ViewInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { TopBlur } from '@/components/TopBlur';
 import { SYSTEM_PROMPT } from '@/lib/agent';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import type {
@@ -636,6 +639,7 @@ export function AiTabView() {
   const [draft, setDraft] = useState('');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const scrollRef = useRef<any>(null);
+  const blurTarget = useRef<ViewInstance>(null);
   const promptText =
     [...agent.messages]
       .reverse()
@@ -767,57 +771,68 @@ export function AiTabView() {
       style={styles.page}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={styles.chatBody}>
-        <ScrollView
-          ref={scrollRef}
-          style={styles.scroll}
-          contentContainerStyle={[
-            styles.messages,
-            {
-              paddingTop: insets.top + 16,
-              paddingBottom: 72,
-            },
-          ]}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}>
-          <CollapsibleBlock
-            title="系统提示词"
-            meta="角色、规则与工具使用方式"
-            preview={clip(promptText, 120)}
-            tone="system">
-            <Text style={styles.code} selectable>
-              {promptText}
-            </Text>
-          </CollapsibleBlock>
+        <BlurTargetView
+          ref={blurTarget}
+          collapsable={false}
+          style={styles.fill}>
+          <ScrollView
+            ref={scrollRef}
+            style={styles.scroll}
+            contentContainerStyle={[
+              styles.messages,
+              {
+                paddingTop: insets.top + 16,
+                paddingBottom: 72,
+              },
+            ]}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}>
+            <CollapsibleBlock
+              title="系统提示词"
+              meta="角色、规则与工具使用方式"
+              preview={clip(promptText, 120)}
+              tone="system">
+              <Text style={styles.code} selectable>
+                {promptText}
+              </Text>
+            </CollapsibleBlock>
 
-          {agent.messages.map((message) =>
-            message.role === 'user' ? (
-              <UserBlock key={message.id} message={message} />
-            ) : (
-              <View key={message.id} style={styles.turn}>
-                {message.debug?.steps.length ? (
-                  <Text style={styles.turnLabel}>
-                    回答 · {message.debug.steps.length} 轮
-                    {` · ${message.debug.steps.reduce(
-                      (sum, step) => sum + step.calls.length,
-                      0
-                    )} 次工具`}
-                  </Text>
-                ) : null}
-                {message.debug?.steps.map((step) => (
-                  <View
-                    key={`${message.id}-${step.round}`}
-                    style={styles.stepGroup}>
-                    {step.calls.length ? <ThinkingBlock step={step} /> : null}
-                    {step.calls.map((call) => (
-                      <ToolCallBlock key={call.id} call={call} />
-                    ))}
-                  </View>
-                ))}
-                <ReplyBlock message={message} />
-              </View>
-            )
-          )}
-        </ScrollView>
+            {agent.messages.map((message) =>
+              message.role === 'user' ? (
+                <UserBlock key={message.id} message={message} />
+              ) : (
+                <View key={message.id} style={styles.turn}>
+                  {message.debug?.steps.length ? (
+                    <Text style={styles.turnLabel}>
+                      回答 · {message.debug.steps.length} 轮
+                      {` · ${message.debug.steps.reduce(
+                        (sum, step) => sum + step.calls.length,
+                        0
+                      )} 次工具`}
+                    </Text>
+                  ) : null}
+                  {message.debug?.steps.map((step) => (
+                    <View
+                      key={`${message.id}-${step.round}`}
+                      style={styles.stepGroup}>
+                      {step.calls.length ? <ThinkingBlock step={step} /> : null}
+                      {step.calls.map((call) => (
+                        <ToolCallBlock key={call.id} call={call} />
+                      ))}
+                    </View>
+                  ))}
+                  <ReplyBlock message={message} />
+                </View>
+              )
+            )}
+          </ScrollView>
+        </BlurTargetView>
+        <TopBlur
+          target={blurTarget}
+          color={colors.background}
+          blurExtra={48}
+          fade={0}
+        />
 
         <Pressable
           onPress={startNewChat}
@@ -964,6 +979,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chatBody: {
+    flex: 1,
+  },
+  fill: {
     flex: 1,
   },
   plusFab: {
