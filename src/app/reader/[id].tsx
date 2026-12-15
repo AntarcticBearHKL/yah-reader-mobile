@@ -1288,7 +1288,7 @@ export default function ReaderScreen() {
           pointerEvents="none"
           style={[
             styles.preloadLayer,
-            { bottom: Math.max(insets.bottom + 8, 28) + 78 },
+            { bottom: Math.max(insets.bottom + 8, 28) + 102 },
           ]}>
           <View
             style={[
@@ -1552,11 +1552,14 @@ const styles = StyleSheet.create({
     zIndex: 20,
   },
   dock: {
+    width: '100%',
+    maxWidth: 520,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 32,
+    justifyContent: 'space-around',
+    paddingHorizontal: 10,
+    paddingVertical: 12,
+    borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
     shadowColor: '#2b211a',
     shadowOpacity: 0.18,
@@ -1565,8 +1568,9 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   dockButton: {
-    width: 52,
-    height: 52,
+    width: 60,
+    height: 60,
+    borderRadius: 10,
   },
   dockButtonActive: {
     backgroundColor: colors.selected,
