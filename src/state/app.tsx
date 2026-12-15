@@ -2506,6 +2506,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         createdAt: now + 1,
         pending: true,
       };
+      const history = agentRef.current.messages;
       const baseMessages = mergeMessage(
         mergeMessage(agentRef.current.messages, userMessage),
         assistant
@@ -2573,6 +2574,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           settings: settingsRef.current,
           apiKey: llmKeyRef.current,
           assistant,
+          history,
           shelf: shelfRef.current?.books ?? [],
           shelfGroups: shelfRef.current?.groups ?? [],
           onUpdate,

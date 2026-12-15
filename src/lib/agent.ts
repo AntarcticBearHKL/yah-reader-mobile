@@ -52,6 +52,9 @@ const ARGUMENT_LIMIT = 4_000;
 const RESULT_LIMIT = 4_000;
 const RESPONSE_LIMIT = 8_000;
 const ERROR_LIMIT = 1_500;
+const HISTORY_MAX_MESSAGES = 20;
+const HISTORY_MAX_CHARS = 16_000;
+const HISTORY_MESSAGE_CHARS = 4_000;
 
 const DETAIL_TOOLS = new Set([
   'get_book_info',
@@ -124,6 +127,8 @@ export interface AgentRunOptions {
   settings: AppSettings;
   apiKey?: string;
   assistant: AgentMessage;
+  /** Earlier turns in this same chat (book chat or general chat). */
+  history?: AgentMessage[];
   shelf: Book[];
   shelfGroups?: ShelfGroup[];
   onUpdate: (message: AgentMessage) => void;
@@ -1501,12 +1506,43 @@ export class AgentRunner {
     }
   }
 
+  private conversationHistory(history: AgentMessage[] | undefined): LlmMessage[] {
+    if (!history?.length) return [];
+    const picked: LlmMessage[] = [];
+    let used = 0;
+    for (
+      let index = history.length - 1;
+      index >= 0 && picked.length < HISTORY_MAX_MESSAGES;
+      index -= 1
+    ) {
+      const message = history[index];
+      if (message.pending || message.error) continue;
+      if (message.role === 'assistant' && message.source === 'local') continue;
+      const text = message.content.trim();
+      if (!text) continue;
+      const clipped =
+        text.length > HISTORY_MESSAGE_CHARS
+          ? `${text.slice(0, HISTORY_MESSAGE_CHARS)}…`
+          : text;
+      const remaining = HISTORY_MAX_CHARS - used;
+      if (remaining <= 0) break;
+      if (clipped.length > remaining && picked.length > 0) break;
+      const content =
+        clipped.length > remaining ? `${clipped.slice(0, remaining)}…` : clipped;
+      picked.unshift({ role: message.role, content });
+      used += content.length;
+      if (used >= HISTORY_MAX_CHARS) break;
+    }
+    return picked;
+  }
+
   private async runLlm(options: AgentRunInternal): Promise<AgentMessage> {
-    const { bookId, detail, settings, apiKey, assistant, shelf, shelfGroups, onUpdate, onPhase, debug, userMessage } = options;
+    const { bookId, detail, settings, apiKey, assistant, history, shelf, shelfGroups, onUpdate, onPhase, debug, userMessage } = options;
     if (!apiKey) throw new Error('还没有配置模型 API key');
     const tools = this.enabledTools(settings);
     const messages: LlmMessage[] = [
       { role: 'system', content: SYSTEM_PROMPT },
+      ...this.conversationHistory(history),
       { role: 'user', content: userMessage },
     ];
     const calls: AgentToolCall[] = [];
