@@ -341,7 +341,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'search_book_text',
     label: '书内搜索',
     description:
-      '在书里搜索关键词或句子，返回命中的章节、blockId、命中片段和大致位置。优先搜索已下载章节；scope=all 时会按需拉取未缓存章节，速度较慢。适合回答“书里哪里提到 X”。',
+      '在书里搜索关键词或句子，返回命中的章节、blockId、命中片段和大致位置。优先搜索已下载章节；scope=all 时会并行按需拉取未缓存章节，速度较慢（最长约 60 秒）。适合回答“书里哪里提到 X”。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -367,7 +367,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'find_quote',
     label: '查找引用',
     description:
-      '验证一句话是不是书里的原文，返回精确的章节、blockId 和原文；也会检查读者的划线。scope=all 时会按需拉取未缓存章节。找不到就明确返回未找到，避免编造引用。',
+      '验证一句话是不是书里的原文，返回精确的章节、blockId 和原文；也会检查读者的划线。scope=all 时会并行按需拉取未缓存章节（最长约 60 秒）。找不到就明确返回未找到，避免编造引用。',
     group: '检索',
     defaultEnabled: true,
     parameters: {

@@ -55,6 +55,10 @@ const ERROR_LIMIT = 1_500;
 const HISTORY_MAX_MESSAGES = 20;
 const HISTORY_MAX_CHARS = 16_000;
 const HISTORY_MESSAGE_CHARS = 4_000;
+const SEARCH_ALL_BUDGET_MS = 60_000;
+const SEARCH_DOWNLOADED_BUDGET_MS = 30_000;
+const SEARCH_CONCURRENCY = 4;
+const AGENT_MIN_MAX_TOKENS = 4_096;
 
 const DETAIL_TOOLS = new Set([
   'get_book_info',
@@ -89,6 +93,23 @@ function capForDebug(text: string, limit: number): { text: string; truncated: bo
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  if (ms <= 0) return Promise.reject(new Error('timeout'));
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
 }
 
 function formatHours(seconds?: number): string {
@@ -904,57 +925,97 @@ export class AgentRunner {
           );
         }
         chaptersToSearch = chaptersToSearch.slice(0, maxChapters);
-        const results: Array<Record<string, unknown>> = [];
+        const order = new Map(
+          chaptersToSearch.map((chapter, index) => [chapter.chapterUid, index])
+        );
+        const needle = query.toLowerCase();
+        const budget =
+          scope === 'all' ? SEARCH_ALL_BUDGET_MS : SEARCH_DOWNLOADED_BUDGET_MS;
+        const deadline = Date.now() + budget;
+        const found: Array<Record<string, unknown>> = [];
         let searched = 0;
+        let cursor = 0;
         let timedOut = false;
-        const deadline =
-          Date.now() + (scope === 'all' ? 15_000 : 60_000);
-        for (const chapter of chaptersToSearch) {
-          if (results.length >= limit) break;
-          if (Date.now() > deadline) {
-            timedOut = true;
-            break;
-          }
-          try {
-            const blocks = await this.chapterBlocks(
-              targetBookId,
-              chapter.chapterUid,
-              targetDetail.book.readerLink
-            );
-            searched += 1;
-            for (const block of blocks) {
-              if (block.type === 'img' || !block.text) continue;
-              if (!block.text.toLowerCase().includes(query.toLowerCase())) {
-                continue;
-              }
-              results.push({
-                chapterUid: chapter.chapterUid,
-                chapterTitle: chapter.title,
-                blockId: block.blockId,
-                index: block.blockIndex,
-                snippet: this.snippet(block.text, query),
-              });
-              if (results.length >= limit) break;
+        const worker = async () => {
+          while (found.length < limit) {
+            const index = cursor;
+            cursor += 1;
+            if (index >= chaptersToSearch.length) return;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              timedOut = true;
+              return;
             }
-          } catch {
-            // Skip chapters that cannot be loaded and keep searching.
+            const chapter = chaptersToSearch[index];
+            try {
+              const blocks = await withTimeout(
+                this.chapterBlocks(
+                  targetBookId,
+                  chapter.chapterUid,
+                  targetDetail.book.readerLink
+                ),
+                remaining
+              );
+              searched += 1;
+              for (const block of blocks) {
+                if (block.type === 'img' || !block.text) continue;
+                if (!block.text.toLowerCase().includes(needle)) continue;
+                found.push({
+                  chapterUid: chapter.chapterUid,
+                  chapterTitle: chapter.title,
+                  blockId: block.blockId,
+                  index: block.blockIndex,
+                  snippet: this.snippet(block.text, query),
+                });
+                if (found.length >= limit) break;
+              }
+            } catch (error) {
+              if (error instanceof Error && error.message === 'timeout') {
+                timedOut = true;
+                return;
+              }
+              // Skip chapters that cannot be loaded and keep searching.
+            }
           }
-        }
+        };
+        await Promise.all(
+          Array.from(
+            {
+              length: Math.min(
+                SEARCH_CONCURRENCY,
+                Math.max(1, chaptersToSearch.length)
+              ),
+            },
+            () => worker()
+          )
+        );
+        const results = found
+          .sort(
+            (a, b) =>
+              (order.get(Number(a.chapterUid)) ?? 0) -
+                (order.get(Number(b.chapterUid)) ?? 0) ||
+              Number(a.index) - Number(b.index)
+          )
+          .slice(0, limit);
+        const budgetSeconds = Math.round(budget / 1000);
         return {
           bookId: targetBookId,
           query,
           scope,
+          budgetSeconds,
           searchedChapters: searched,
           totalChapters: targetDetail.chapters.length,
           timedOut,
           results,
           ...(results.length
             ? timedOut
-              ? { message: '搜索超过时间预算，只返回了前面找到的结果。' }
+              ? {
+                  message: `搜索用完 ${budgetSeconds} 秒预算，已扫描 ${searched}/${chaptersToSearch.length} 章，只返回了前面找到的结果。`,
+                }
               : {}
             : {
                 message: timedOut
-                  ? '搜索超过时间预算，暂时没有找到结果。'
+                  ? `搜索用完 ${budgetSeconds} 秒预算，已扫描 ${searched}/${chaptersToSearch.length} 章，暂时没有找到结果。`
                   : scope === 'downloaded'
                     ? '已缓存章节里没有找到；可以试 scope=all。'
                     : '全书没有找到。',
@@ -989,38 +1050,79 @@ export class AgentRunner {
             cached.has(chapter.chapterUid)
           );
         }
-        const deadline =
-          Date.now() + (scope === 'all' ? 15_000 : 60_000);
+        const order = new Map(
+          chaptersToSearch.map((chapter, index) => [chapter.chapterUid, index])
+        );
+        const budget =
+          scope === 'all' ? SEARCH_ALL_BUDGET_MS : SEARCH_DOWNLOADED_BUDGET_MS;
+        const deadline = Date.now() + budget;
+        const found: Array<Record<string, unknown>> = [];
+        let cursor = 0;
         let timedOut = false;
-        for (const chapter of chaptersToSearch) {
-          if (matches.length >= limit) break;
-          if (Date.now() > deadline) {
-            timedOut = true;
-            break;
-          }
-          try {
-            const blocks = await this.chapterBlocks(
-              targetBookId,
-              chapter.chapterUid,
-              targetDetail.book.readerLink
-            );
-            for (const block of blocks) {
-              if (block.type === 'img' || !block.text) continue;
-              if (!this.matchKey(block.text).includes(needle)) continue;
-              matches.push({
-                source: 'text',
-                chapterUid: chapter.chapterUid,
-                chapterTitle: chapter.title,
-                blockId: block.blockId,
-                index: block.blockIndex,
-                text: block.text,
-              });
-              if (matches.length >= limit) break;
+        const worker = async () => {
+          while (matches.length + found.length < limit) {
+            const chapterIndex = cursor;
+            cursor += 1;
+            if (chapterIndex >= chaptersToSearch.length) return;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              timedOut = true;
+              return;
             }
-          } catch {
-            // Keep searching the next chapter.
+            const chapter = chaptersToSearch[chapterIndex];
+            try {
+              const blocks = await withTimeout(
+                this.chapterBlocks(
+                  targetBookId,
+                  chapter.chapterUid,
+                  targetDetail.book.readerLink
+                ),
+                remaining
+              );
+              for (const block of blocks) {
+                if (block.type === 'img' || !block.text) continue;
+                if (!this.matchKey(block.text).includes(needle)) continue;
+                found.push({
+                  source: 'text',
+                  chapterUid: chapter.chapterUid,
+                  chapterTitle: chapter.title,
+                  blockId: block.blockId,
+                  index: block.blockIndex,
+                  text: block.text,
+                });
+                if (matches.length + found.length >= limit) break;
+              }
+            } catch (error) {
+              if (error instanceof Error && error.message === 'timeout') {
+                timedOut = true;
+                return;
+              }
+              // Keep searching the next chapter.
+            }
           }
+        };
+        await Promise.all(
+          Array.from(
+            {
+              length: Math.min(
+                SEARCH_CONCURRENCY,
+                Math.max(1, chaptersToSearch.length)
+              ),
+            },
+            () => worker()
+          )
+        );
+        found.sort(
+          (a, b) =>
+            (order.get(Number(a.chapterUid)) ?? 0) -
+              (order.get(Number(b.chapterUid)) ?? 0) ||
+            Number(a.index) - Number(b.index)
+        );
+        for (const item of found) {
+          if (matches.length >= limit) break;
+          matches.push(item);
         }
+        const budgetSeconds = Math.round(budget / 1000);
         return {
           bookId: targetBookId,
           query,
@@ -1029,11 +1131,13 @@ export class AgentRunner {
           matches,
           ...(matches.length
             ? timedOut
-              ? { message: '查找超过时间预算，只返回了前面找到的结果。' }
+              ? {
+                  message: `查找用完 ${budgetSeconds} 秒预算，只返回了前面找到的结果。`,
+                }
               : {}
             : {
                 message: timedOut
-                  ? '查找超过时间预算，暂时没有找到。'
+                  ? `查找用完 ${budgetSeconds} 秒预算，暂时没有找到。`
                   : '没有找到这句原文，可能记错了，或者不在已缓存章节里。',
               }),
         };
@@ -1546,9 +1650,14 @@ export class AgentRunner {
       { role: 'user', content: userMessage },
     ];
     const calls: AgentToolCall[] = [];
+    const llmSettings = {
+      ...settings.llm,
+      maxTokens: Math.max(settings.llm.maxTokens, AGENT_MIN_MAX_TOKENS),
+    };
     let content = '';
     let logged = messages.length;
     let lastUsage: unknown;
+    let answered = false;
 
     for (let step = 0; step < Math.max(1, settings.reading.maxToolCalls); step += 1) {
       const stepDebug: AgentDebugStep = {
@@ -1562,7 +1671,7 @@ export class AgentRunner {
       const started = Date.now();
       let result: LlmResult;
       try {
-        result = await chat(settings.llm, apiKey, messages, tools);
+        result = await chat(llmSettings, apiKey, messages, tools);
       } catch (error) {
         stepDebug.durationMs = Date.now() - started;
         stepDebug.error = capForDebug(errorMessage(error), ERROR_LIMIT).text;
@@ -1581,6 +1690,7 @@ export class AgentRunner {
       await options.onUsage?.(result.usage);
       content = result.content.trim();
       if (!result.toolCalls.length) {
+        answered = Boolean(content);
         assistant.debug = debug;
         onUpdate({ ...assistant });
         break;
@@ -1670,9 +1780,53 @@ export class AgentRunner {
       }
     }
 
-    if (!content.trim()) content = '我把资料翻了一遍，但还没有形成一句可靠的判断。你可以把问题缩小一点。';
+    if (!answered) {
+      onPhase('writing');
+      const finalStep: AgentDebugStep = {
+        round: debug.steps.length + 1,
+        messages: [],
+        calls: [],
+      };
+      debug.steps.push(finalStep);
+      const started = Date.now();
+      try {
+        const result = await chat(
+          llmSettings,
+          apiKey,
+          [
+            ...messages,
+            {
+              role: 'user',
+              content:
+                '请只根据上面的资料和工具结果，直接给出对读者当前问题的最终回答，不要再调用工具。',
+            },
+          ],
+          [],
+          { reasoningEffort: 'none' }
+        );
+        finalStep.durationMs = Date.now() - started;
+        const response = capForDebug(result.content, RESPONSE_LIMIT);
+        finalStep.response = response.text;
+        finalStep.responseTruncated = response.truncated;
+        finalStep.usage = result.usage;
+        lastUsage = result.usage;
+        await options.onUsage?.(result.usage);
+        content = result.content.trim();
+      } catch (error) {
+        finalStep.durationMs = Date.now() - started;
+        finalStep.error = capForDebug(errorMessage(error), ERROR_LIMIT).text;
+        throw error;
+      }
+    }
+
+    if (!content.trim()) {
+      content =
+        '模型没有返回最终文字（可能达到输出上限）。请重试一次，或把问题缩小一点。';
+      assistant.source = 'local';
+    } else {
+      assistant.source = 'llm';
+    }
     assistant.content = content;
-    assistant.source = 'llm';
     assistant.pending = false;
     assistant.tools = [...calls];
     assistant.debug = debug;

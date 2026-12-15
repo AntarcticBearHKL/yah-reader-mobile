@@ -6,7 +6,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     baseUrl: 'https://opencode.ai/inference/go/openai/v1',
     model: 'deepseek-v4.1-flash',
     temperature: 0.45,
-    maxTokens: 1800,
+    maxTokens: 4096,
     maxToolCalls: 8,
   },
   reading: {
