@@ -264,6 +264,7 @@ interface AppContextValue {
     maxBlocks: number,
     regenerate?: boolean
   ): Promise<void>;
+  summarizeBook(bookId: string): Promise<string | undefined>;
   cancelAiSummary(): void;
   login(): void;
   webLogin(): void;
@@ -2088,6 +2089,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [getChapter, loadBook, recordUsage]
   );
 
+  const summarizeBook = useCallback(
+    async (bookId: string): Promise<string | undefined> => {
+      if (aiRunningRef.current) {
+        return '正在总结另一本书，等这一本完成后再开始。';
+      }
+      if (!llmKeyRef.current) {
+        return '还没有配置模型。先在「我的 → 模型」填写 API Key。';
+      }
+      const cached = await dbGet<BookDetail>(`book:${bookId}`);
+      const detail =
+        cached?.chapters.length ? cached : await loadBook(bookId);
+      const chapters = detail?.chapters ?? [];
+      if (!detail || !chapters.length) {
+        return '这本书的目录还没有加载出来。';
+      }
+      if (!detail.book.imported) {
+        const downloaded = await downloadedChapterUids(bookId);
+        const missing = chapters.filter(
+          (chapter) => !downloaded.has(chapter.chapterUid)
+        );
+        if (missing.length) {
+          return `还有 ${missing.length} 章未下载完，下载完成后再开始摘要。`;
+        }
+      }
+      const first = chapters[0];
+      const last = chapters[chapters.length - 1];
+      await dbSet(`ai:${bookId}`, {
+        enabled: true,
+        startChapterUid: first.chapterUid,
+        endChapterUid: last.chapterUid,
+        updatedAt: Date.now(),
+      } satisfies AiBookState);
+      void startAiSummary(bookId, first.chapterUid, chapters.length, 0, false);
+      return undefined;
+    },
+    [loadBook, startAiSummary]
+  );
+
   const runDownloadJob = useCallback(
     async (job: DownloadJob) => {
       job.status = 'running';
@@ -2681,6 +2720,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       usageVersion,
       getBookUsage,
       startAiSummary,
+      summarizeBook,
       cancelAiSummary,
       login,
       webLogin: startWebLogin,
@@ -2791,6 +2831,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       showLogin,
       searchOpen,
       startAiSummary,
+      summarizeBook,
       cancelAiSummary,
       startCoReading,
       startWebLogin,

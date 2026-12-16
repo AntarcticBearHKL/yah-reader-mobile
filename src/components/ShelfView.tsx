@@ -1,14 +1,6 @@
 import { BlurTargetView } from 'expo-blur';
 import { useRouter } from 'expo-router';
-import {
-  Check,
-  ChevronRight,
-  Download,
-  Folder,
-  RefreshCw,
-  Search,
-  X,
-} from 'lucide-react-native';
+import { ChevronRight, Folder, RefreshCw, Search, X } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -24,6 +16,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { BookListAction } from '@/components/BookListAction';
 import { Cover } from '@/components/Cover';
 import { TopBlur } from '@/components/TopBlur';
 import { EmptyMark } from '@/components/ui';
@@ -31,20 +24,9 @@ import { isReading } from '@/lib/format';
 import { buildShelfGroupCards, type ShelfGroupCard } from '@/lib/shelfGroups';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import { useApp } from '@/state/app';
-import type { Book, BookDownloadState } from '@/types';
+import type { Book } from '@/types';
 
-function BookRow({
-  book,
-  onPress,
-  download,
-  onDownload,
-}: {
-  book: Book;
-  onPress: () => void;
-  download?: BookDownloadState;
-  onDownload: () => void;
-}) {
-  const status = download?.status;
+function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
   return (
     <View style={styles.bookRow}>
       <Pressable
@@ -64,26 +46,7 @@ function BookRow({
           </Text>
         </View>
       </Pressable>
-      {book.imported ? null : (
-        <Pressable
-          onPress={onDownload}
-          hitSlop={8}
-          disabled={status === 'running' || status === 'queued' || status === 'done'}
-          style={({ pressed }) => [
-            styles.downloadButton,
-            pressed ? styles.pressed : null,
-          ]}>
-          {status === 'running' ? (
-            <ActivityIndicator size="small" color={colors.accent} />
-          ) : status === 'queued' ? (
-            <Text style={styles.downloadQueued}>排队</Text>
-          ) : status === 'done' ? (
-            <Check size={16} color={colors.toolResult} strokeWidth={2} />
-          ) : (
-            <Download size={16} color={colors.dim} strokeWidth={1.8} />
-          )}
-        </Pressable>
-      )}
+      <BookListAction book={book} />
     </View>
   );
 }
@@ -139,8 +102,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     searchOpen,
     setSearchOpen,
     refreshShelf,
-    downloads,
-    downloadBook,
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -265,10 +226,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                 <BookRow
                   book={item}
                   onPress={() => openBook(item)}
-                  download={downloads.find(
-                    (download) => download.bookId === item.bookId
-                  )}
-                  onDownload={() => void downloadBook(item.bookId)}
                 />
               )}
               contentContainerStyle={[
@@ -468,17 +425,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 15,
     minWidth: 0,
-  },
-  downloadButton: {
-    width: 40,
-    height: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  downloadQueued: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9.5,
   },
   bookRowMain: {
     flex: 1,
