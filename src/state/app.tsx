@@ -69,6 +69,7 @@ import type {
   BookDetail,
   BookDownloadState,
   Chapter,
+  ChatHistoryEntry,
   ChapterBlock,
   ChapterContent,
   ChapterSummary,
@@ -211,6 +212,32 @@ const EMPTY_AGENT: AgentState = {
 };
 
 const CHAT_MESSAGES_KEY = 'messages:chat';
+const CHAT_HISTORY_KEY = 'chat:history';
+const CHAT_HISTORY_LIMIT = 100;
+
+function archiveChatMessages(messages: AgentMessage[]): ChatHistoryEntry | null {
+  const cleaned = messages
+    .filter((message) => !message.pending && message.content.trim())
+    .map((message) => ({
+      ...message,
+      debug: undefined,
+      pending: false,
+    }));
+  if (!cleaned.length) return null;
+  const firstUser = cleaned.find((message) => message.role === 'user');
+  const titleSource = (firstUser?.content ?? cleaned[0].content)
+    .replace(/\s+/g, ' ')
+    .trim();
+  const createdAt = cleaned[0].createdAt || Date.now();
+  const updatedAt = cleaned[cleaned.length - 1].createdAt || Date.now();
+  return {
+    id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title: titleSource.slice(0, 40) || '新对话',
+    messages: cleaned.slice(-80),
+    createdAt,
+    updatedAt,
+  };
+}
 
 interface Profile {
   vid?: string;
@@ -306,6 +333,11 @@ interface AppContextValue {
   ask(question: string): Promise<void>;
   startCoReading(): Promise<void>;
   clearChat(): Promise<void>;
+  chatHistory: ChatHistoryEntry[];
+  refreshChatHistory(): Promise<void>;
+  newChat(): Promise<void>;
+  openChatHistory(id: string): Promise<void>;
+  deleteChatHistoryEntry(id: string): Promise<void>;
   requestClientQr(): Promise<{ uuid: string; qrDataUrl: string }>;
   pollClientQr(
     uuid: string,
@@ -472,6 +504,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const aiRunningRef = useRef(false);
   const aiCancelRef = useRef(false);
   const [agent, setAgentState] = useState<AgentState>(EMPTY_AGENT);
+  const [chatHistory, setChatHistory] = useState<ChatHistoryEntry[]>([]);
   const [agentOpen, setAgentOpen] = useState(false);
   const [clientWriteEnabled, setClientWriteEnabled] = useState(false);
   const [customFonts, setCustomFontsState] = useState<CustomFont[]>([]);
@@ -1536,7 +1569,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       dbDelete('profile'),
       dbDelete('status'),
     ]);
-    await Promise.all([dbDeletePrefix('book:'), dbDeletePrefix('chapter:'), dbDeletePrefix('messages:')]);
+    await Promise.all([
+      dbDeletePrefix('book:'),
+      dbDeletePrefix('chapter:'),
+      dbDeletePrefix('messages:'),
+      dbDelete(CHAT_HISTORY_KEY),
+    ]);
     setShelf(null);
     setNotebooks([]);
     setDetail(null);
@@ -1544,6 +1582,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     selectedBookIdRef.current = undefined;
     agentBookIdRef.current = undefined;
     setAgent(EMPTY_AGENT);
+    setChatHistory([]);
     setAgentOpen(false);
     setStats(null);
     cancelDownloads();
@@ -2658,6 +2697,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setAgent((previous) => ({ ...previous, messages: [] }));
   }, [setAgent]);
 
+  const saveChatHistory = useCallback(async (list: ChatHistoryEntry[]) => {
+    const next = [...list]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, CHAT_HISTORY_LIMIT);
+    await dbSet(CHAT_HISTORY_KEY, next);
+    setChatHistory(next);
+  }, []);
+
+  const refreshChatHistory = useCallback(async () => {
+    const stored = (await dbGet<ChatHistoryEntry[]>(CHAT_HISTORY_KEY)) ?? [];
+    await saveChatHistory(stored);
+  }, [saveChatHistory]);
+
+  const newChat = useCallback(async () => {
+    if (agentRef.current.running) return;
+    if (!agentRef.current.bookId) {
+      const entry = archiveChatMessages(agentRef.current.messages);
+      if (entry) {
+        const stored = (await dbGet<ChatHistoryEntry[]>(CHAT_HISTORY_KEY)) ?? [];
+        await saveChatHistory([entry, ...stored]);
+      }
+      await dbDelete(CHAT_MESSAGES_KEY);
+    } else {
+      await dbDelete(`messages:${agentRef.current.bookId}`);
+    }
+    setAgent((previous) => ({ ...previous, messages: [] }));
+  }, [saveChatHistory, setAgent]);
+
+  const openChatHistory = useCallback(
+    async (id: string) => {
+      if (agentRef.current.running) return;
+      const stored = (await dbGet<ChatHistoryEntry[]>(CHAT_HISTORY_KEY)) ?? [];
+      const target = stored.find((item) => item.id === id);
+      if (!target) return;
+      const activeEntry = agentRef.current.bookId
+        ? null
+        : archiveChatMessages(agentRef.current.messages);
+      const remaining = stored.filter((item) => item.id !== id);
+      await saveChatHistory(activeEntry ? [activeEntry, ...remaining] : remaining);
+      const messages = target.messages.slice(-80).map((message) => ({
+        ...message,
+        pending: false,
+        debug: undefined,
+      }));
+      await dbSet(CHAT_MESSAGES_KEY, messages);
+      agentBookIdRef.current = undefined;
+      setAgent({
+        running: false,
+        phase: 'idle',
+        messages,
+      });
+    },
+    [saveChatHistory, setAgent]
+  );
+
+  const deleteChatHistoryEntry = useCallback(
+    async (id: string) => {
+      const stored = (await dbGet<ChatHistoryEntry[]>(CHAT_HISTORY_KEY)) ?? [];
+      await saveChatHistory(stored.filter((item) => item.id !== id));
+    },
+    [saveChatHistory]
+  );
+
   const requestClientQr = useCallback(
     () => weread.requestClientQr(),
     [weread]
@@ -2713,6 +2815,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       agent,
       agentOpen,
       agentBook,
+      chatHistory,
       customFonts,
       readingSync,
       downloads,
@@ -2758,6 +2861,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ask,
       startCoReading,
       clearChat,
+      refreshChatHistory,
+      newChat,
+      openChatHistory,
+      deleteChatHistoryEntry,
       requestClientQr,
       pollClientQr,
       exchangeClientLogin,
@@ -2769,6 +2876,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       agent,
       agentBook,
       agentOpen,
+      chatHistory,
       aiSummary,
       usageVersion,
       getBookUsage,
@@ -2780,6 +2888,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       checkWebLogin,
       checkSessionLogin,
       clearChat,
+      refreshChatHistory,
+      newChat,
+      openChatHistory,
+      deleteChatHistoryEntry,
       clearLlmKey,
       clearAllData,
       closeAgent,

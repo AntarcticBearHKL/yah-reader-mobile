@@ -2,12 +2,11 @@ import { BlurTargetView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
-  ArrowLeft,
   ArrowUp,
   ChevronDown,
   ChevronUp,
+  History,
   Plus,
-  Trash2,
   Wrench,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -634,7 +633,7 @@ function UserBlock({ message }: { message: AgentMessage }) {
 }
 
 export function AiTabView() {
-  const { agent, openAgent, ask, clearChat, closeAgent } = useApp();
+  const { agent, openAgent, ask, newChat, closeAgent } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [draft, setDraft] = useState('');
@@ -689,13 +688,48 @@ export function AiTabView() {
   const startNewChat = () => {
     if (agent.running) return;
     setDraft('');
-    void clearChat();
+    void newChat();
   };
 
-  const goBack = () => {
-    if (router.canGoBack()) router.back();
-    else router.replace('/');
-  };
+  const sideActions = (bottom: number) => (
+    <View pointerEvents="box-none" style={[styles.sideActions, { bottom }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="工具"
+        onPress={() => router.push('/ai-tools')}
+        style={({ pressed }) => [
+          styles.sideButton,
+          pressed ? styles.pressed : null,
+        ]}>
+        <Wrench size={18} color={colors.accentDeep} strokeWidth={1.8} />
+        <Text style={styles.sideLabel}>工具</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="新建对话"
+        onPress={startNewChat}
+        disabled={agent.running}
+        style={({ pressed }) => [
+          styles.sideButton,
+          pressed ? styles.pressed : null,
+          agent.running ? styles.sideDisabled : null,
+        ]}>
+        <Plus size={20} color={colors.accentDeep} strokeWidth={2} />
+        <Text style={styles.sideLabel}>新对话</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="聊天历史"
+        onPress={() => router.push('/chat-history')}
+        style={({ pressed }) => [
+          styles.sideButton,
+          pressed ? styles.pressed : null,
+        ]}>
+        <History size={18} color={colors.accentDeep} strokeWidth={1.9} />
+        <Text style={styles.sideLabel}>历史</Text>
+      </Pressable>
+    </View>
+  );
 
   if (!hasConversation) {
     return (
@@ -713,15 +747,6 @@ export function AiTabView() {
               可以聊书架上的任何书，也可以让它搜书、查资料、整理笔记。
             </Text>
             <View style={styles.homeBox}>
-              <Pressable
-                onPress={() => router.push('/ai-tools')}
-                hitSlop={6}
-                style={({ pressed }) => [
-                  styles.homeTool,
-                  pressed ? styles.pressed : null,
-                ]}>
-                <Wrench size={18} color={colors.accentDeep} strokeWidth={1.8} />
-              </Pressable>
               <TextInput
                 value={draft}
                 onChangeText={setDraft}
@@ -768,18 +793,7 @@ export function AiTabView() {
             </View>
           </View>
         </View>
-        <Pressable
-          onPress={goBack}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          style={({ pressed }) => [
-            styles.backButton,
-            { top: insets.top + 4 },
-            pressed ? styles.pressed : null,
-          ]}>
-          <ArrowLeft size={18} color={colors.dim} strokeWidth={1.9} />
-        </Pressable>
+        {sideActions(Math.max(insets.bottom + 12, 20))}
       </KeyboardAvoidingView>
     );
   }
@@ -799,8 +813,8 @@ export function AiTabView() {
             contentContainerStyle={[
               styles.messages,
               {
-                paddingTop: insets.top + 48,
-                paddingBottom: 72,
+                paddingTop: insets.top + 16,
+                paddingBottom: 220,
               },
             ]}
             keyboardShouldPersistTaps="handled"
@@ -846,30 +860,7 @@ export function AiTabView() {
           </ScrollView>
         </BlurTargetView>
         <TopBlur target={blurTarget} color={colors.background} />
-        <Pressable
-          onPress={goBack}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          style={({ pressed }) => [
-            styles.backButton,
-            { top: insets.top + 4 },
-            pressed ? styles.pressed : null,
-          ]}>
-          <ArrowLeft size={18} color={colors.dim} strokeWidth={1.9} />
-        </Pressable>
-
-        <Pressable
-          onPress={startNewChat}
-          disabled={agent.running}
-          hitSlop={6}
-          style={({ pressed }) => [
-            styles.plusFab,
-            pressed ? styles.pressed : null,
-            agent.running ? styles.plusFabDisabled : null,
-          ]}>
-          <Plus size={21} color={colors.accentDeep} strokeWidth={2} />
-        </Pressable>
+        {sideActions(12)}
       </View>
 
       <View
@@ -881,30 +872,6 @@ export function AiTabView() {
               : Math.max(insets.bottom + 10, 16),
           },
         ]}>
-        <Pressable
-          onPress={() => router.push('/ai-tools')}
-          hitSlop={6}
-          style={({ pressed }) => [
-            styles.composerButton,
-            pressed ? styles.pressed : null,
-          ]}>
-          <Wrench size={17} color={colors.accentDeep} strokeWidth={1.8} />
-        </Pressable>
-        <Pressable
-          onPress={() => {
-            setDraft('');
-            void clearChat();
-          }}
-          disabled={agent.running}
-          accessibilityLabel="清空对话"
-          hitSlop={6}
-          style={({ pressed }) => [
-            styles.composerButton,
-            pressed ? styles.pressed : null,
-            agent.running ? styles.plusFabDisabled : null,
-          ]}>
-          <Trash2 size={16} color={colors.faint} strokeWidth={1.8} />
-        </Pressable>
         <TextInput
           value={draft}
           onChangeText={setDraft}
@@ -940,7 +907,7 @@ const styles = StyleSheet.create({
   },
   home: {
     flex: 1,
-    paddingHorizontal: spacing.three,
+    paddingHorizontal: 12,
   },
   homeCenter: {
     flex: 1,
@@ -978,18 +945,13 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 8 },
     elevation: 5,
   },
-  homeTool: {
-    width: 34,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   homeInput: {
     flex: 1,
     minHeight: 44,
     maxHeight: 120,
     paddingTop: 11,
     paddingBottom: 11,
+    paddingHorizontal: 6,
     color: colors.text,
     fontFamily: fonts.regular,
     fontSize: 15,
@@ -1006,42 +968,33 @@ const styles = StyleSheet.create({
   chatBody: {
     flex: 1,
   },
-  backButton: {
-    position: 'absolute',
-    left: 12,
-    width: 40,
-    height: 36,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.lineStrong,
-    zIndex: 30,
-    elevation: 5,
-  },
   fill: {
     flex: 1,
   },
-  plusFab: {
+  sideActions: {
     position: 'absolute',
-    right: 16,
-    bottom: 16,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    right: 12,
+    gap: 10,
+    zIndex: 30,
+  },
+  sideButton: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 0,
     backgroundColor: colors.panel,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.lineStrong,
-    shadowColor: '#2b211a',
-    shadowOpacity: 0.16,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 6,
   },
-  plusFabDisabled: {
+  sideLabel: {
+    color: colors.dim,
+    fontFamily: fonts.regular,
+    fontSize: 8.5,
+    lineHeight: 10,
+  },
+  sideDisabled: {
     opacity: 0.35,
   },
   scroll: {
@@ -1318,17 +1271,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 8,
-    paddingHorizontal: spacing.three,
+    paddingHorizontal: 12,
     paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.line,
     backgroundColor: colors.background,
-  },
-  composerButton: {
-    width: 26,
-    height: 42,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   input: {
     flex: 1,

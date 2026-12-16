@@ -21,6 +21,7 @@ export default function RootLayout() {
             }}>
             <Stack.Screen name="index" options={{ animation: 'none' }} />
             <Stack.Screen name="ai" />
+            <Stack.Screen name="chat-history" />
             <Stack.Screen name="settings" />
             <Stack.Screen name="reading" />
             <Stack.Screen name="notes" />

@@ -318,6 +318,14 @@ export interface AgentMessage {
   debug?: AgentDebug;
 }
 
+export interface ChatHistoryEntry {
+  id: string;
+  title: string;
+  messages: AgentMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface AgentState {
   running: boolean;
   phase: AgentPhase;
