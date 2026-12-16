@@ -2,7 +2,6 @@ import { BlurTargetView } from 'expo-blur';
 import { useRouter } from 'expo-router';
 import {
   ChevronRight,
-  Folder,
   RefreshCw,
   Search,
   Settings,
@@ -75,27 +74,23 @@ const FolderCard = memo(function FolderCard({
         styles.folder,
         pressed ? styles.pressed : null,
       ]}>
-      <View style={styles.folderTab}>
-        <Folder size={12} color={colors.accentDeep} strokeWidth={1.9} />
-        <Text style={styles.folderTabText}>分组</Text>
-      </View>
-      <View style={styles.folderBody}>
+      <View style={styles.folderHead}>
         <Text style={styles.folderName} numberOfLines={1}>
           {card.name}
         </Text>
-        <View style={styles.folderCovers}>
-          {previewBooks.length ? (
-            previewBooks.map((book) => (
-              <Cover key={book.bookId} book={book} size="sm" />
-            ))
-          ) : (
-            <Text style={styles.folderEmptyText}>空分组</Text>
-          )}
-        </View>
-        <View style={styles.folderBottom}>
+        <View style={styles.folderMeta}>
           <Text style={styles.folderCount}>{card.count} 本</Text>
-          <ChevronRight size={13} color={colors.faint} strokeWidth={1.8} />
+          <ChevronRight size={15} color={colors.faint} strokeWidth={1.7} />
         </View>
+      </View>
+      <View style={styles.folderCovers}>
+        {previewBooks.length ? (
+          previewBooks.map((book) => (
+            <Cover key={book.bookId} book={book} size="sm" />
+          ))
+        ) : (
+          <Text style={styles.folderEmptyText}>空分组</Text>
+        )}
       </View>
     </Pressable>
   );
@@ -131,7 +126,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     const coverGap = 8;
     const innerWidth = Math.max(
       coverWidth,
-      windowWidth - spacing.three * 2 - 20
+      windowWidth - spacing.three * 2
     );
     return Math.max(
       1,
@@ -415,69 +410,48 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.three,
   },
   folderSeparator: {
-    height: 12,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.line,
+    marginVertical: 14,
   },
   folder: {
     width: '100%',
-    alignItems: 'flex-start',
   },
-  folderTab: {
+  folderHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    marginLeft: 10,
-    height: 24,
-    paddingHorizontal: 9,
-    borderTopLeftRadius: 9,
-    borderTopRightRadius: 9,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderBottomWidth: 0,
-    borderColor: colors.accentLine,
-    backgroundColor: colors.selected,
-  },
-  folderTabText: {
-    color: colors.accentDeep,
-    fontFamily: fonts.bold,
-    fontSize: 8.5,
-    letterSpacing: 0.8,
-  },
-  folderBody: {
-    width: '100%',
-    padding: 10,
-    borderRadius: radius.card,
-    borderTopLeftRadius: 3,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
-    backgroundColor: colors.panel,
+    gap: 10,
   },
   folderName: {
+    flex: 1,
     color: colors.text,
     fontFamily: fonts.bold,
-    fontSize: 13.5,
-    lineHeight: 19,
+    fontSize: 20,
+    lineHeight: 27,
+    letterSpacing: 0.2,
+  },
+  folderMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  folderCount: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 11,
+    lineHeight: 15,
   },
   folderCovers: {
     height: 60,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 8,
+    marginTop: 10,
   },
   folderEmptyText: {
     color: colors.faint,
     fontFamily: fonts.regular,
-    fontSize: 10.5,
-  },
-  folderBottom: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 8,
-  },
-  folderCount: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9.5,
+    fontSize: 11.5,
   },
   bookRow: {
     minHeight: 76,
