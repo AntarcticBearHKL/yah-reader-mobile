@@ -2734,7 +2734,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           onUsage: async (usage) => {
             await recordUsage('chat', bookId ?? 'global', usage);
           },
-          onShelfChanged: () => loadShelf(true, true),
+          onShelfChanged: () => {
+            void loadShelf(true, true);
+            void loadNotebooks(true);
+          },
           clientWriteEnabled,
         });
         setAgent((previous) => {

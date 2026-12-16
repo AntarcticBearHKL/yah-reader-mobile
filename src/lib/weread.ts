@@ -18,6 +18,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { WebViewHostHandle } from './bridge';
 import { encodeReaderId, parseChapterBlocks, decodeChapterParts, readerChecksum, WereadError } from './chapter';
 import { GATEWAY, ORIGIN, SKILL_VERSION, TIMEOUT_MS, UA } from './constants';
+import { dbDelete, dbDeletePrefix } from './db';
 
 type Json = Record<string, any>;
 
@@ -77,6 +78,15 @@ export interface ReadingTimeResult {
   readingTime?: number;
 }
 
+export type ShelfBookCleanupResult = {
+  bookmarksDeleted: number;
+  reviewsDeleted: number;
+  readingRecordsDeleted: number;
+  historyDeleted: number;
+  localCachesCleared: number;
+  errors: string[];
+};
+
 function rec(value: unknown): Json {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Json)
@@ -99,6 +109,26 @@ function num(value: unknown): number | undefined {
 
 function boolOne(value: unknown): boolean {
   return value === 1 || value === true || value === '1';
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const count = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        results[index] = await worker(items[index], index);
+      }
+    })
+  );
+  return results;
 }
 
 export function mapBook(raw: unknown): Book {
@@ -1556,7 +1586,273 @@ export class WereadClient {
     );
   }
 
-  async removeBooksFromShelf(bookIds: string[]): Promise<any> {
+  private async collectBookmarkIds(bookId: string): Promise<string[]> {
+    const raw = await this.clientRequestMobile(
+      'GET',
+      `/book/bookmarklist?bookId=${encodeURIComponent(bookId)}&synckey=0`
+    );
+    const root = rec(raw);
+    const items = [
+      ...arr(root.updated),
+      ...arr(root.bookmarks),
+      ...arr(root.items),
+    ];
+    const ids = new Set<string>();
+    for (const item of items) {
+      const id = str(rec(item).bookmarkId);
+      if (id) ids.add(id);
+    }
+    return [...ids];
+  }
+
+  private async collectReviewIds(bookId: string): Promise<string[]> {
+    const ids = new Set<string>();
+    let maxIdx = 0;
+    for (let page = 0; page < 5; page += 1) {
+      const query =
+        page === 0
+          ? `/review/list?bookId=${encodeURIComponent(bookId)}&listType=11&mine=1&synckey=0&listMode=0`
+          : `/review/list?bookId=${encodeURIComponent(bookId)}&listType=11&mine=1&synckey=0&listMode=0&maxIdx=${maxIdx}&count=200`;
+      let raw: any;
+      try {
+        raw = await this.clientRequestMobile('GET', query);
+      } catch (error) {
+        if (page === 0) throw error;
+        break;
+      }
+      const root = rec(raw);
+      const reviews = arr(root.reviews);
+      let added = 0;
+      for (const item of reviews) {
+        const entry = rec(item);
+        const review = rec(entry.review ?? item);
+        const id = str(review.reviewId) ?? str(entry.reviewId);
+        if (id && !ids.has(id)) {
+          ids.add(id);
+          added += 1;
+        }
+      }
+      if (!boolOne(root.hasMore) || !added) break;
+      maxIdx += reviews.length || 1;
+    }
+    return [...ids];
+  }
+
+  private async cleanupBooksData(
+    bookIds: string[]
+  ): Promise<ShelfBookCleanupResult> {
+    const cleanup: ShelfBookCleanupResult = {
+      bookmarksDeleted: 0,
+      reviewsDeleted: 0,
+      readingRecordsDeleted: 0,
+      historyDeleted: 0,
+      localCachesCleared: 0,
+      errors: [],
+    };
+    const messageOf = (error: unknown) =>
+      error instanceof Error ? error.message : String(error);
+    const addError = (message: string) => {
+      if (cleanup.errors.length < 12) cleanup.errors.push(message);
+    };
+    const target = new Set(bookIds);
+
+    // 1. 划线 / 笔记 / 书签
+    const bookmarkLists = await mapWithConcurrency(bookIds, 4, async (bookId) => {
+      try {
+        return await this.collectBookmarkIds(bookId);
+      } catch (error) {
+        addError(`读取「${bookId}」的划线/笔记/书签失败：${messageOf(error)}`);
+        return [];
+      }
+    });
+    const bookmarkIds = [...new Set(bookmarkLists.flat())];
+    for (let index = 0; index < bookmarkIds.length; index += 100) {
+      const chunk = bookmarkIds.slice(index, index + 100);
+      try {
+        await this.clientPost('/book/removeBookmark', { bookmarkIds: chunk });
+        cleanup.bookmarksDeleted += chunk.length;
+      } catch (batchError) {
+        let failed = 0;
+        for (const bookmarkId of chunk) {
+          try {
+            await this.clientPost('/book/removeBookmark', {
+              bookmarkIds: [bookmarkId],
+            });
+            cleanup.bookmarksDeleted += 1;
+          } catch (error) {
+            failed += 1;
+            addError(
+              `删除划线/笔记/书签 ${bookmarkId} 失败：${messageOf(error)}`
+            );
+          }
+        }
+        if (chunk.length > 1 && failed === chunk.length) {
+          addError(`批量删除划线/笔记/书签失败：${messageOf(batchError)}`);
+        }
+      }
+    }
+
+    // 2. 想法 / 书评
+    const reviewLists = await mapWithConcurrency(bookIds, 4, async (bookId) => {
+      try {
+        return await this.collectReviewIds(bookId);
+      } catch (error) {
+        addError(`读取「${bookId}」的想法/书评失败：${messageOf(error)}`);
+        return [];
+      }
+    });
+    const reviewIds = [...new Set(reviewLists.flat())];
+    const reviewResults = await mapWithConcurrency(
+      reviewIds,
+      3,
+      async (reviewId) => {
+        try {
+          await this.clientPost('/review/delete', { reviewId });
+          return true;
+        } catch (error) {
+          addError(`删除想法/书评 ${reviewId} 失败：${messageOf(error)}`);
+          return false;
+        }
+      }
+    );
+    cleanup.reviewsDeleted = reviewResults.filter(Boolean).length;
+
+    // 3. 阅读记录 / 在读、读完状态
+    const auth = await this.getClientAuth();
+    const vid = auth?.vid ?? '';
+    for (const listType of [1, 2]) {
+      const matches = new Map<string, number>();
+      let offset = 0;
+      try {
+        for (let page = 0; page < 20; page += 1) {
+          const raw = await this.clientRequestMobile(
+            'GET',
+            `/mine/readbook?count=200&star=0&rating=0&yearRange=&listType=${listType}&vid=${encodeURIComponent(vid)}&maxIdx=${offset}`
+          );
+          const root = rec(raw);
+          const books = arr(root.books ?? root.readBooks);
+          for (const entry of books) {
+            const book = rec(entry);
+            const id = str(book.bookId);
+            if (id && target.has(id)) {
+              const status = num(book.markStatus) ?? (listType === 1 ? 2 : 4);
+              matches.set(id, status);
+            }
+          }
+          const total = num(root.totalCount);
+          offset += books.length;
+          if (!books.length) break;
+          if (total !== undefined && offset >= total) break;
+          if (total === undefined && root.hasMore !== undefined && !boolOne(root.hasMore)) {
+            break;
+          }
+        }
+      } catch (error) {
+        addError(`读取阅读记录失败：${messageOf(error)}`);
+      }
+      if (!matches.size) continue;
+      const ids = [...matches.keys()];
+      const statusList = ids.map((id) => matches.get(id) ?? 2);
+      try {
+        const result = await this.clientPost('/book/markstatus', {
+          bookIds: ids,
+          isCancel: 1,
+          statusList,
+          status: listType === 1 ? 2 : 4,
+        });
+        const cancelled = arr(rec(result).statusList).filter(
+          (item) => num(rec(item).status) === 1
+        ).length;
+        cleanup.readingRecordsDeleted += cancelled || ids.length;
+      } catch (error) {
+        addError(`取消阅读记录/阅读状态失败：${messageOf(error)}`);
+      }
+    }
+
+    // 4. 浏览记录
+    const historyItemIds = new Set<string>();
+    let historyMaxIdx: number | undefined;
+    try {
+      for (let page = 0; page < 20; page += 1) {
+        const raw = await this.clientRequestMobile(
+          'GET',
+          `/mine/history?count=200&listType=1&likeType=0&vid=${encodeURIComponent(vid)}${
+            historyMaxIdx !== undefined ? `&maxIdx=${historyMaxIdx}` : ''
+          }`
+        );
+        const root = rec(raw);
+        const items = arr(root.items);
+        for (const item of items) {
+          const entry = rec(item);
+          const bookId = str(entry.bookId);
+          const itemId = str(entry.itemId);
+          const matched =
+            (bookId !== undefined && target.has(bookId)) ||
+            (itemId !== undefined &&
+              [...target].some(
+                (id) =>
+                  itemId === `data:${id}` ||
+                  itemId === id ||
+                  itemId.endsWith(`:${id}`)
+              ));
+          if (matched && itemId) historyItemIds.add(itemId);
+        }
+        if (!items.length) break;
+        if (root.hasMore !== undefined && !boolOne(root.hasMore)) break;
+        const lastId = num(rec(items[items.length - 1]).id);
+        if (lastId === undefined || lastId === historyMaxIdx) break;
+        historyMaxIdx = lastId;
+      }
+    } catch (error) {
+      addError(`读取浏览记录失败：${messageOf(error)}`);
+    }
+    const historyIds = [...historyItemIds];
+    for (let index = 0; index < historyIds.length; index += 100) {
+      const chunk = historyIds.slice(index, index + 100);
+      try {
+        await this.clientPost('/mine/deletehistory', {
+          ids: chunk,
+          listType: 1,
+          clearAll: 0,
+          isReviewHistory: 0,
+          revertIds: [],
+        });
+        cleanup.historyDeleted += chunk.length;
+      } catch (error) {
+        addError(`删除浏览记录失败：${messageOf(error)}`);
+      }
+    }
+
+    // 5. 本机缓存（详情、章节、摘要、阅读位置、导入信息）
+    for (const bookId of bookIds) {
+      try {
+        await Promise.all([
+          dbDelete(`book:${bookId}`),
+          dbDelete(`sumscan:${bookId}`),
+          dbDelete(`lastpos:${bookId}`),
+          dbDelete(`read:${bookId}`),
+          dbDelete(`ai:${bookId}`),
+          dbDelete(`import:${bookId}`),
+          dbDelete(`importMeta:${bookId}`),
+          dbDeletePrefix(`chapter:${bookId}:`),
+          dbDeletePrefix(`imgs:${bookId}:`),
+          dbDeletePrefix(`cs:${bookId}:`),
+          dbDeletePrefix(`csx:${bookId}:`),
+          dbDeletePrefix(`bs:${bookId}:`),
+          dbDeletePrefix(`position:${bookId}:`),
+        ]);
+        cleanup.localCachesCleared += 1;
+      } catch {
+        // Local cache cleanup must never block account cleanup.
+      }
+    }
+
+    return cleanup;
+  }
+
+  async removeBooksFromShelf(
+    bookIds: string[]
+  ): Promise<{ shelfResult: any; cleanup: ShelfBookCleanupResult }> {
     const clean = [...new Set(bookIds.map((id) => id.trim()).filter(Boolean))];
     if (!clean.length) throw new WereadError('没有要移除的书');
     if (clean.length > 40) throw new WereadError('一次最多移除 40 本');
@@ -1571,7 +1867,10 @@ export class WereadClient {
         const remaining = clean.filter((id) =>
           shelf.books.some((book) => book.bookId === id)
         );
-        if (!remaining.length) return result;
+        if (!remaining.length) {
+          const cleanup = await this.cleanupBooksData(clean);
+          return { shelfResult: result, cleanup };
+        }
       } catch {
         // Retry below.
       }
