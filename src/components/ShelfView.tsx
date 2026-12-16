@@ -1,5 +1,5 @@
 import { BlurTargetView } from 'expo-blur';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   ChevronRight,
   RefreshCw,
@@ -11,12 +11,12 @@ import {
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   FlatList,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
   type ViewInstance,
 } from 'react-native';
@@ -59,14 +59,16 @@ function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
 
 const FolderCard = memo(function FolderCard({
   card,
-  previewCount,
   onPress,
 }: {
   card: ShelfGroupCard;
-  previewCount: number;
   onPress: (archiveId: number) => void;
 }) {
-  const previewBooks = card.books.slice(0, previewCount);
+  const previewText = card.books
+    .slice(0, 3)
+    .map((book) => book.title.trim())
+    .filter(Boolean)
+    .join('  ·  ');
   return (
     <Pressable
       onPress={() => onPress(card.archiveId)}
@@ -79,19 +81,21 @@ const FolderCard = memo(function FolderCard({
           {card.name}
         </Text>
         <View style={styles.folderMeta}>
-          <Text style={styles.folderCount}>{card.count} 本</Text>
+          <Text style={styles.folderCount}>
+            {card.count}
+            <Text style={styles.folderUnit}> 本</Text>
+          </Text>
           <ChevronRight size={15} color={colors.faint} strokeWidth={1.7} />
         </View>
       </View>
-      <View style={styles.folderCovers}>
-        {previewBooks.length ? (
-          previewBooks.map((book) => (
-            <Cover key={book.bookId} book={book} size="sm" />
-          ))
-        ) : (
-          <Text style={styles.folderEmptyText}>空分组</Text>
-        )}
-      </View>
+      <Text
+        style={[
+          styles.folderPreview,
+          previewText ? null : styles.folderEmptyText,
+        ]}
+        numberOfLines={1}>
+        {previewText || '空分组'}
+      </Text>
     </Pressable>
   );
 });
@@ -115,24 +119,30 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
   const [query, setQuery] = useState('');
   const atTop = useRef(true);
   const dragStartAtTop = useRef(false);
   const blurTarget = useRef<ViewInstance>(null);
 
-  const previewCount = useMemo(() => {
-    const coverWidth = 44;
-    const coverGap = 8;
-    const innerWidth = Math.max(
-      coverWidth,
-      windowWidth - spacing.three * 2
-    );
-    return Math.max(
-      1,
-      Math.floor((innerWidth + coverGap) / (coverWidth + coverGap))
-    );
-  }, [windowWidth]);
+  // The home screen is the app root: swallow Android back/gesture-back so it
+  // never drops the user out to the system launcher. Sub-pages keep normal
+  // back navigation because this listener is removed when home loses focus.
+  useFocusEffect(
+    useCallback(() => {
+      if (mode !== 'shelf') return undefined;
+      const subscription = BackHandler.addEventListener(
+        'hardwareBackPress',
+        () => {
+          if (searchOpen) {
+            setSearchOpen(false);
+            setQuery('');
+          }
+          return true;
+        }
+      );
+      return () => subscription.remove();
+    }, [mode, searchOpen, setSearchOpen])
+  );
 
   const books = shelf?.books ?? [];
   const groupCards = useMemo(() => buildShelfGroupCards(shelf), [shelf]);
@@ -180,9 +190,9 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
 
   const renderFolder = useCallback(
     ({ item }: { item: ShelfGroupCard }) => (
-      <FolderCard card={item} previewCount={previewCount} onPress={openGroup} />
+      <FolderCard card={item} onPress={openGroup} />
     ),
-    [openGroup, previewCount]
+    [openGroup]
   );
 
   const onScroll = (event: any) => {
@@ -412,7 +422,7 @@ const styles = StyleSheet.create({
   folderSeparator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.line,
-    marginVertical: 14,
+    marginVertical: 16,
   },
   folder: {
     width: '100%',
@@ -426,32 +436,38 @@ const styles = StyleSheet.create({
     flex: 1,
     color: colors.text,
     fontFamily: fonts.bold,
-    fontSize: 20,
-    lineHeight: 27,
+    fontSize: 21,
+    lineHeight: 29,
     letterSpacing: 0.2,
   },
   folderMeta: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 4,
   },
   folderCount: {
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+    fontSize: 20,
+    lineHeight: 26,
+    letterSpacing: -0.3,
+  },
+  folderUnit: {
     color: colors.faint,
     fontFamily: fonts.regular,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 10,
+    letterSpacing: 0,
   },
-  folderCovers: {
-    height: 60,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 10,
+  folderPreview: {
+    marginTop: 5,
+    color: colors.dim,
+    fontFamily: fonts.regular,
+    fontSize: 11.5,
+    lineHeight: 17,
+    letterSpacing: 0.1,
   },
   folderEmptyText: {
     color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 11.5,
   },
   bookRow: {
     minHeight: 76,
