@@ -1384,7 +1384,10 @@ export class WereadClient {
   }
 
   async fetchClientShelf(): Promise<ShelfSnapshot> {
-    const payload = await this.clientRequestMobile('GET', '/shelf/sync');
+    const payload = await this.clientRequestMobile(
+      'GET',
+      '/shelf/sync?userFlag=0&synckey=&teenmode=0&album=1'
+    );
     return this.mapShelf(rec(payload?.data ?? payload));
   }
 
@@ -1401,25 +1404,98 @@ export class WereadClient {
 
   async createShelfGroup(
     name: string
-  ): Promise<{ name: string; archiveId?: number }> {
+  ): Promise<{ name: string; archiveId: number }> {
     const clean = name.trim();
     if (!clean) throw new WereadError('分组名不能为空');
-    const payload = await this.clientPost('/shelf/archive', {
-      bookIds: [],
+    if (clean === '归档') {
+      throw new WereadError('「归档」是系统分组，不能新建同名分组');
+    }
+
+    const before = await this.fetchClientShelf();
+    const existing = before.groups?.find((item) => item.name === clean);
+    if (existing) {
+      return { name: clean, archiveId: existing.archiveId };
+    }
+
+    const groupedIds = new Set(
+      (before.groups ?? []).flatMap((group) => group.bookIds)
+    );
+    const anchor = before.books.find((book) => !groupedIds.has(book.bookId));
+    if (!anchor) {
+      throw new WereadError(
+        `无法创建分组「${clean}」：书架里没有可用来建立分组的未分组书籍。`
+      );
+    }
+
+    const usedIds = new Set((before.groups ?? []).map((group) => group.archiveId));
+    let archiveId = Math.floor(Date.now() / 1000);
+    while (usedIds.has(archiveId)) archiveId += 1;
+
+    // WeRead generates archive ids on the client (unix seconds) and only
+    // persists a new group when at least one book is attached to the request.
+    await this.clientPost('/shelf/archive', {
+      bookIds: [anchor.bookId],
       albumIds: [],
-      archiveId: 0,
+      archiveId,
       name: clean,
     });
-    const raw = rec(payload?.data ?? payload);
-    let archiveId = num(raw.archiveId) ?? num(raw.archive?.archiveId);
-    try {
-      const shelf = await this.fetchClientShelf();
-      const group = shelf.groups?.find((item) => item.name === clean);
-      archiveId = group?.archiveId ?? archiveId;
-    } catch {
-      // The write already succeeded; the next sync will pick up the group.
+
+    let created: ShelfGroup | undefined;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        const shelf = await this.fetchClientShelf();
+        created =
+          shelf.groups?.find((item) => item.archiveId === archiveId) ??
+          shelf.groups?.find((item) => item.name === clean);
+        if (created) {
+          archiveId = created.archiveId;
+          break;
+        }
+      } catch {
+        // Retry below.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
     }
-    return { name: clean, ...(archiveId !== undefined ? { archiveId } : {}) };
+    if (!created) {
+      throw new WereadError(
+        `微信读书没有保存分组「${clean}」：接口返回了成功，但书架同步里没有出现这个分组。`
+      );
+    }
+
+    // Detach the anchor book again so the new group starts empty. archiveId 0
+    // is WeRead's ungrouped bucket; the empty group stays in shelf sync.
+    let detached = false;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        await this.clientPost('/shelf/archive', {
+          bookIds: [anchor.bookId],
+          albumIds: [],
+          archiveId: 0,
+          name: '',
+        });
+      } catch {
+        // Retry verification below.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      try {
+        const shelf = await this.fetchClientShelf();
+        const group = shelf.groups?.find(
+          (item) => item.archiveId === created!.archiveId
+        );
+        if (group && !group.bookIds.includes(anchor.bookId)) {
+          detached = true;
+          break;
+        }
+      } catch {
+        // Retry below.
+      }
+    }
+    if (!detached) {
+      throw new WereadError(
+        `分组「${clean}」已创建，但没能把临时归组的《${anchor.title}》移回未分组，请检查书架。`
+      );
+    }
+    return { name: clean, archiveId: created.archiveId };
   }
 
   async moveBooksToGroup(
@@ -1430,19 +1506,80 @@ export class WereadClient {
     const clean = [...new Set(bookIds.map((id) => id.trim()).filter(Boolean))];
     if (!clean.length) throw new WereadError('没有要移动的书');
     if (clean.length > 40) throw new WereadError('一次最多移动 40 本');
-    return this.clientPost('/shelf/archive', {
+    const result = await this.clientPost('/shelf/archive', {
       bookIds: clean,
+      lectureBookIds: [],
       albumIds: [],
       archiveId,
       name,
     });
+    let group: ShelfGroup | undefined;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        const shelf = await this.fetchClientShelf();
+        group = shelf.groups?.find((item) => item.archiveId === archiveId);
+        if (group && clean.every((id) => group!.bookIds.includes(id))) break;
+      } catch {
+        // Retry below.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+    const missing = group
+      ? clean.filter((id) => !group!.bookIds.includes(id))
+      : clean;
+    if (!group || missing.length) {
+      throw new WereadError(
+        `微信读书没有把 ${missing.length || clean.length} 本书移入「${name}」：接口返回了成功，但书架同步里没有生效。`
+      );
+    }
+    return result;
   }
 
   async deleteShelfGroup(archiveId: number): Promise<any> {
-    return this.clientPost('/shelf/deleteArchive', {
+    const result = await this.clientPost('/shelf/deleteArchive', {
       archiveId,
       removeBooks: 0,
     });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        const shelf = await this.fetchClientShelf();
+        if (!shelf.groups?.some((item) => item.archiveId === archiveId)) {
+          return result;
+        }
+      } catch {
+        // Retry below.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+    throw new WereadError(
+      '微信读书没有删除该分组：接口返回了成功，但书架同步里分组仍在。'
+    );
+  }
+
+  async removeBooksFromShelf(bookIds: string[]): Promise<any> {
+    const clean = [...new Set(bookIds.map((id) => id.trim()).filter(Boolean))];
+    if (!clean.length) throw new WereadError('没有要移除的书');
+    if (clean.length > 40) throw new WereadError('一次最多移除 40 本');
+    const result = await this.clientPost('/shelf/delete', {
+      albumIds: [],
+      archiveIds: [],
+      bookIds: clean,
+    });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        const shelf = await this.fetchClientShelf();
+        const remaining = clean.filter((id) =>
+          shelf.books.some((book) => book.bookId === id)
+        );
+        if (!remaining.length) return result;
+      } catch {
+        // Retry below.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+    throw new WereadError(
+      '微信读书没有把书移出书架：接口返回了成功，但书架同步里书还在。'
+    );
   }
 
   async fetchNotebooks(onPage?: (items: Notebook[]) => void): Promise<Notebook[]> {

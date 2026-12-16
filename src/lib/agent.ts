@@ -42,7 +42,7 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；资料足够后直接给出最终回答。
 11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
-13. 书架写操作（建组、移书、删组）已经可用：用户明确要求时直接调用 create_shelf_group / move_books_to_group / delete_shelf_group。先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多移 40 本。删除非空分组要先说明书会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”。
+13. 书架写操作（建组、移书、删组、从书架删除书）已经可用：用户明确要求时直接调用 create_shelf_group / move_books_to_group / delete_shelf_group / remove_shelf_books。先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多移或删除 40 本。删除书架上的书用 remove_shelf_books，只移出书架、不删账号里的书；不要让读者手动删除。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 remove_shelf_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”。
 14. 如果写工具返回凭据或权限错误，让读者打开「我的 → 书架写权限」扫码启用客户端登录；不要编造成功，也不要反复重试同一个失败请求。
 15. 用简体中文回答，并使用标准 Markdown：标题、列表、粗体、引用、表格、任务列表、删除线、==高亮==、~下标~、^上标^、$行内公式$、$$块公式$$。短回答优先用段落，不要为了排版堆标题；不要输出 HTML。`;
 
@@ -338,8 +338,8 @@ export class AgentRunner {
     lines.push('【书架写权限】');
     lines.push(
       options.clientWriteEnabled
-        ? '已启用。可以直接调用 create_shelf_group、move_books_to_group、delete_shelf_group，不要再说没有写权限。'
-        : '未启用。读者要建组/移书/删组时，先让他到「我的 → 书架写权限」扫码启用，再调用写工具。'
+        ? '已启用。可以直接调用 create_shelf_group、move_books_to_group、delete_shelf_group、remove_shelf_books，不要再说没有写权限，也不要让读者手动删书或建组。'
+        : '未启用。读者要建组/移书/删组/删除书架上的书时，先让他到「我的 → 书架写权限」扫码启用，再调用写工具。'
     );
     lines.push('');
     lines.push('【对话方式】');
@@ -664,7 +664,7 @@ export class AgentRunner {
               count: books.length,
               samples: books.slice(0, samples).map((book) => book.title),
             })),
-          note: '只读统计；当前客户端没有微信读书分组的写权限，不能直接建组或移书。',
+          note: '只读统计；需要建组、移书或从书架删除书时直接调用对应的书架写工具。',
         };
       }
       case 'create_shelf_group': {
@@ -754,6 +754,35 @@ export class AgentRunner {
           archiveId: group.archiveId,
           name: group.name,
           moved: bookIds.length,
+          result,
+        };
+      }
+      case 'remove_shelf_books': {
+        const rawIds = Array.isArray(args.bookIds)
+          ? args.bookIds
+          : args.bookId !== undefined && args.bookId !== null
+            ? [args.bookId]
+            : [];
+        const bookIds = [
+          ...new Set(
+            rawIds.map((id) => String(id).trim()).filter(Boolean)
+          ),
+        ];
+        if (!bookIds.length) return { error: 'bookIds 不能为空' };
+        if (bookIds.length > 40) {
+          return { error: '一次最多从书架移除 40 本，请分批' };
+        }
+        const known = new Map(shelf.map((book) => [book.bookId, book.title]));
+        const result = await this.weread.removeBooksFromShelf(bookIds);
+        this.shelfChanged = true;
+        return {
+          ok: true,
+          removedCount: bookIds.length,
+          removed: bookIds.map((bookId) => ({
+            bookId,
+            title: known.get(bookId),
+          })),
+          message: '已从书架移除；书仍保留在微信读书账号中',
           result,
         };
       }
@@ -1819,6 +1848,14 @@ export class AgentRunner {
             tool_call_id: call.id,
             content: JSON.stringify(output).slice(0, 28_000),
           });
+          if (this.shelfChanged) {
+            this.shelfChanged = false;
+            try {
+              await options.onShelfChanged?.();
+            } catch {
+              // The next manual refresh can recover.
+            }
+          }
         }
       }
 

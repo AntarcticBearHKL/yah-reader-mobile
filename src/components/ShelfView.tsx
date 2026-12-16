@@ -81,13 +81,17 @@ function FolderCard({
           {card.name}
         </Text>
         <View style={styles.folderCovers}>
-          {card.books.slice(0, 3).map((book, index) => (
-            <View
-              key={book.bookId}
-              style={index > 0 ? styles.folderCoverOverlap : undefined}>
-              <Cover book={book} size="sm" />
-            </View>
-          ))}
+          {card.books.length ? (
+            card.books.slice(0, 3).map((book, index) => (
+              <View
+                key={book.bookId}
+                style={index > 0 ? styles.folderCoverOverlap : undefined}>
+                <Cover book={book} size="sm" />
+              </View>
+            ))
+          ) : (
+            <Text style={styles.folderEmptyText}>空分组</Text>
+          )}
         </View>
         <View style={styles.folderBottom}>
           <Text style={styles.folderCount}>{card.count} 本</Text>
@@ -431,6 +435,11 @@ const styles = StyleSheet.create({
   },
   folderCoverOverlap: {
     marginLeft: -10,
+  },
+  folderEmptyText: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 10.5,
   },
   folderBottom: {
     flexDirection: 'row',

@@ -41,7 +41,7 @@ export function buildShelfGroupCards(
         .filter((book): book is Book => Boolean(book))
         .filter((book) => !seen.has(book.bookId))
     );
-    if (!books.length) continue;
+    if (!books.length && group.archiveId === 1) continue;
     for (const book of books) seen.add(book.bookId);
     cards.push({
       archiveId: group.archiveId,

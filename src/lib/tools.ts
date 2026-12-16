@@ -181,6 +181,29 @@ export const TOOL_META: ToolMeta[] = [
     },
   },
   {
+    name: 'remove_shelf_books',
+    label: '从书架删除书籍',
+    description:
+      '把一本或多本书从读者的微信读书书架移除（删除）。只从书架移除，不会删除微信读书账号里的书或购买记录；传 bookIds，一次最多 40 本。用户明确要求删除/移除书架上的书时直接调用，不要让用户手动删除。删除前先用 list_shelf_books 或 search_library 确认书名和 bookId。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要从书架移除的 bookId 列表，最多 40 本',
+        },
+        bookId: {
+          type: 'string',
+          description: '只移除一本书时可直接传单个 bookId',
+        },
+      },
+      required: ['bookIds'],
+    },
+  },
+  {
     name: 'delete_shelf_group',
     label: '删除书架分组',
     description:
