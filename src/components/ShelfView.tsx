@@ -251,7 +251,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               styles.home,
               {
                 paddingTop: insets.top + 12,
-                paddingBottom: insets.bottom + 212,
+                paddingBottom: insets.bottom + 252,
               },
             ]}
             showsVerticalScrollIndicator={false}
@@ -302,7 +302,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               styles.sideButton,
               pressed ? styles.pressed : null,
             ]}>
-            <Sparkles size={20} color={colors.accentDeep} strokeWidth={1.9} />
+            <Sparkles size={22} color={colors.accentDeep} strokeWidth={1.9} />
             <Text style={styles.sideLabel}>AI</Text>
           </Pressable>
           <Pressable
@@ -317,7 +317,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               <ActivityIndicator size="small" color={colors.accentDeep} />
             ) : (
               <RefreshCw
-                size={18}
+                size={21}
                 color={colors.accentDeep}
                 strokeWidth={1.9}
               />
@@ -335,7 +335,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               styles.sideButton,
               pressed ? styles.pressed : null,
             ]}>
-            <Settings size={19} color={colors.accentDeep} strokeWidth={1.9} />
+            <Settings size={21} color={colors.accentDeep} strokeWidth={1.9} />
             <Text style={styles.sideLabel}>设置</Text>
           </Pressable>
         </View>
@@ -486,16 +486,16 @@ const styles = StyleSheet.create({
   sideActions: {
     position: 'absolute',
     right: 12,
-    gap: 10,
+    gap: 12,
     zIndex: 30,
   },
   sideButton: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 0,
+    gap: 1,
     backgroundColor: colors.panel,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.lineStrong,
@@ -503,8 +503,8 @@ const styles = StyleSheet.create({
   sideLabel: {
     color: colors.dim,
     fontFamily: fonts.regular,
-    fontSize: 8.5,
-    lineHeight: 10,
+    fontSize: 9.5,
+    lineHeight: 12,
   },
   pressed: {
     opacity: 0.55,
