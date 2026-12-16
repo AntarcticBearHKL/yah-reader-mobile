@@ -348,6 +348,9 @@ export function AgentView() {
               style={styles.input}
               multiline
               spellCheck={false}
+              returnKeyType="send"
+              submitBehavior="submit"
+              onSubmitEditing={send}
               placeholder="问点什么…"
               placeholderTextColor={colors.faint}
             />

@@ -753,6 +753,9 @@ export function AiTabView() {
                 style={styles.homeInput}
                 multiline
                 spellCheck={false}
+                returnKeyType="send"
+                submitBehavior="submit"
+                onSubmitEditing={send}
                 placeholder="问点什么…"
                 placeholderTextColor={colors.faint}
               />
@@ -878,6 +881,9 @@ export function AiTabView() {
           style={styles.input}
           multiline
           spellCheck={false}
+          returnKeyType="send"
+          submitBehavior="submit"
+          onSubmitEditing={send}
           placeholder="问点什么…"
           placeholderTextColor={colors.faint}
         />
@@ -935,7 +941,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
     gap: 8,
     padding: 8,
-    borderRadius: 26,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.lineStrong,
     backgroundColor: colors.panel,
@@ -1279,12 +1285,12 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    minHeight: 42,
+    minHeight: 54,
     maxHeight: 120,
     paddingHorizontal: 14,
-    paddingTop: 11,
-    paddingBottom: 11,
-    borderRadius: 21,
+    paddingTop: 14,
+    paddingBottom: 14,
+    borderRadius: 12,
     backgroundColor: colors.panel,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.line,
@@ -1293,9 +1299,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   send: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
