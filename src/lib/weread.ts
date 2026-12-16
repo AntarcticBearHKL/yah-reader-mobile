@@ -25,16 +25,33 @@ const DEFAULT_READER_TOKEN = '3c5c8717f3daf09iop3423zafeqoi';
 const CLIENT_AUTH_TTL = 90 * 60_000;
 const CLIENT_AUTH_STORE = 'yah.weread.clientAuth';
 const CLIENT_DEVICE_STORE = 'yah.weread.clientDevice';
+const MOBILE_ORIGIN = 'https://i.weread.qq.com';
+const MOBILE_UA =
+  'WeRead/2.1.2 WRBrand/Onyx wr_eink Dalvik/2.1.0 (Linux; U; Android 11; BOOX Build/onyx)';
+const MOBILE_VERSION_HEADERS: Record<string, string> = {
+  baseapi: '30',
+  appver: '2.1.2.10245900',
+  basever: '2.1.2.10245900',
+  osver: '11',
+  channelId: '900',
+};
+const MOBILE_DEVICE_NAME = 'BOOX';
+const MOBILE_DEVICE_TYPE = 3;
 const WX_APPID = 'wxab9b71ad2b90ff34';
 const WX_SCOPE = 'snsapi_userinfo,snsapi_timeline,snsapi_friend';
 
-type ClientAuth = {
+export type ClientAuth = {
   vid: string;
-  skey: string;
-  accessToken?: string;
-  refreshToken?: string;
+  accessToken: string;
+  refreshToken: string;
+  deviceId: string;
   at: number;
 };
+
+export interface WereadClientHooks {
+  onClientAuthChange?: (enabled: boolean) => void;
+  onClientCredentials?: (auth: ClientAuth) => void;
+}
 
 function webAppId(userAgent: string): string {
   const parts = userAgent.split(' ').slice(0, 12);
@@ -251,11 +268,16 @@ export class WereadClient {
   private clientAuthPromise: Promise<ClientAuth> | null = null;
   private clientAuthSource = '';
   private clientLoginError = '';
+  private webRenewPromise: Promise<boolean> | null = null;
+  private readonly hooks: WereadClientHooks;
 
   constructor(
     private readonly getBridge: () => WebViewHostHandle | null,
-    private readonly getKey: () => string | undefined
-  ) {}
+    private readonly getKey: () => string | undefined,
+    hooks: WereadClientHooks = {}
+  ) {
+    this.hooks = hooks;
+  }
 
   private handle(): WebViewHostHandle {
     const bridge = this.getBridge();
@@ -274,37 +296,139 @@ export class WereadClient {
     return response.text;
   }
 
+  private isWebAuthCode(code?: number, status?: number): boolean {
+    return (
+      status === 401 ||
+      code === -2010 ||
+      code === -2012 ||
+      code === -2013 ||
+      code === -2041
+    );
+  }
+
+  private async renewWebSession(): Promise<boolean> {
+    if (this.webRenewPromise) return this.webRenewPromise;
+    this.webRenewPromise = (async () => {
+      const bridge = this.getBridge();
+      if (!bridge) return false;
+      const payloads: Array<Record<string, unknown>> = [
+        { rq: '%2Fweb%2Fbook%2Fread', ql: false },
+        { rq: '%2Fweb%2Fbook%2Fread', ql: true },
+        { rq: '%2Fweb%2Fbook%2Fread' },
+      ];
+      for (const body of payloads) {
+        try {
+          const response = await bridge.request('/web/login/renewal', {
+            method: 'POST',
+            body,
+            headers: {
+              Accept: 'application/json, text/plain, */*',
+            },
+            referrer: `${ORIGIN}/web/shelf`,
+          });
+          if (response.status < 200 || response.status >= 400) continue;
+          let data: any = null;
+          try {
+            data = JSON.parse(response.text);
+          } catch {
+            data = null;
+          }
+          if (
+            data?.succ === 1 ||
+            data?.succ === true ||
+            data?.errcode === 0 ||
+            data?.errCode === 0
+          ) {
+            return true;
+          }
+        } catch {
+          // Try the next payload shape.
+        }
+      }
+      return false;
+    })().finally(() => {
+      this.webRenewPromise = null;
+    });
+    return this.webRenewPromise;
+  }
+
   private async webFetch(path: string, init: { method?: 'GET' | 'POST'; body?: unknown } = {}) {
-    const text = await this.webText(path, init);
-    let payload: any;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      throw new WereadError('微信读书网页返回的不是 JSON');
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const text = await this.webText(path, init);
+        let payload: any;
+        try {
+          payload = JSON.parse(text);
+        } catch {
+          throw new WereadError('微信读书网页返回的不是 JSON');
+        }
+        const code = num(payload?.errCode) ?? num(payload?.errcode);
+        if (code !== undefined && code !== 0) {
+          if (
+            attempt === 0 &&
+            this.isWebAuthCode(code) &&
+            (await this.renewWebSession())
+          ) {
+            continue;
+          }
+          throw new WereadError(
+            `微信读书网页错误 ${code}${payload?.errMsg ? `：${payload.errMsg}` : ''}`
+          );
+        }
+        return payload;
+      } catch (error) {
+        if (
+          attempt === 0 &&
+          error instanceof WereadError &&
+          this.isWebAuthCode(undefined, error.status) &&
+          (await this.renewWebSession())
+        ) {
+          continue;
+        }
+        throw error;
+      }
     }
-    const code = num(payload?.errCode) ?? num(payload?.errcode);
-    if (code !== undefined && code !== 0) {
-      throw new WereadError(`微信读书网页错误 ${code}${payload?.errMsg ? `：${payload.errMsg}` : ''}`);
-    }
-    return payload;
+    throw new WereadError('微信读书网页请求失败');
   }
 
   private async webPostRaw(path: string, body: unknown): Promise<string> {
-    const text = await this.webText(path, { method: 'POST', body: body ?? {} });
-    if (text.startsWith('{')) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const payload = JSON.parse(text);
-        const code = num(payload?.errCode) ?? num(payload?.errcode);
-        if (code !== undefined && code !== 0) {
-          throw new WereadError(
-            `微信读书章节错误 ${code}${payload?.errMsg ? `：${payload.errMsg}` : ''}`
-          );
+        const text = await this.webText(path, { method: 'POST', body: body ?? {} });
+        if (text.startsWith('{')) {
+          try {
+            const payload = JSON.parse(text);
+            const code = num(payload?.errCode) ?? num(payload?.errcode);
+            if (code !== undefined && code !== 0) {
+              if (
+                attempt === 0 &&
+                this.isWebAuthCode(code) &&
+                (await this.renewWebSession())
+              ) {
+                continue;
+              }
+              throw new WereadError(
+                `微信读书章节错误 ${code}${payload?.errMsg ? `：${payload.errMsg}` : ''}`
+              );
+            }
+          } catch (error) {
+            if (error instanceof WereadError) throw error;
+          }
         }
+        return text;
       } catch (error) {
-        if (error instanceof WereadError) throw error;
+        if (
+          attempt === 0 &&
+          error instanceof WereadError &&
+          this.isWebAuthCode(undefined, error.status) &&
+          (await this.renewWebSession())
+        ) {
+          continue;
+        }
+        throw error;
       }
     }
-    return text;
+    throw new WereadError('微信读书章节请求失败');
   }
 
   private async webGet(path: string, params?: Record<string, unknown>): Promise<any> {
@@ -628,19 +752,27 @@ export class WereadClient {
     }
   }
 
+  private async readStoredDeviceId(): Promise<string | undefined> {
+    try {
+      return str(await SecureStore.getItemAsync(CLIENT_DEVICE_STORE));
+    } catch {
+      return undefined;
+    }
+  }
+
   private async loadStoredClientAuth(): Promise<ClientAuth | null> {
     try {
       const raw = await SecureStore.getItemAsync(CLIENT_AUTH_STORE);
       if (!raw) return null;
       const data = JSON.parse(raw);
       const vid = str(data.vid);
-      const skey = str(data.skey);
-      if (!vid || !skey) return null;
+      const accessToken = str(data.accessToken) ?? str(data.skey);
+      if (!vid || !accessToken) return null;
       return {
         vid,
-        skey,
-        accessToken: str(data.accessToken),
-        refreshToken: str(data.refreshToken),
+        accessToken,
+        refreshToken: str(data.refreshToken) ?? '',
+        deviceId: str(data.deviceId) ?? (await this.readStoredDeviceId()) ?? '',
         at: num(data.at) ?? 0,
       };
     } catch {
@@ -649,173 +781,241 @@ export class WereadClient {
   }
 
   private async saveClientAuth(auth: ClientAuth): Promise<void> {
+    this.clientAuthCache = auth;
     try {
-      await SecureStore.setItemAsync(CLIENT_AUTH_STORE, JSON.stringify(auth));
+      await SecureStore.setItemAsync(
+        CLIENT_AUTH_STORE,
+        JSON.stringify({ ...auth, skey: auth.accessToken })
+      );
     } catch {
       // The in-memory cache still works for this run.
     }
+    this.hooks.onClientCredentials?.(auth);
   }
 
   async hasClientAuth(): Promise<boolean> {
     const stored = await this.loadStoredClientAuth();
-    return Boolean(stored && Date.now() - stored.at < CLIENT_AUTH_TTL);
+    if (!stored) return false;
+    if (stored.refreshToken && stored.deviceId) return true;
+    return Date.now() - stored.at < CLIENT_AUTH_TTL;
   }
 
   private async clientLogin(): Promise<ClientAuth> {
     this.clientLoginError = '';
-    const bridge = this.handle();
-    const cookies = await bridge.cookies();
-    const clean = (value?: string) => (value ?? '').replace(/^"|"$/g, '').trim();
-    const vid = clean(cookies.wr_vid ?? cookies.vid);
-    const directSkey = clean(cookies.skey);
-    if (vid && directSkey) {
-      this.clientAuthSource = 'cookie-skey';
-      return { vid, skey: directSkey, at: Date.now() };
-    }
-
-    const wrSkey = clean(cookies.wr_skey);
-    const rawRefresh = clean(cookies.wr_rt);
-    let refreshToken = rawRefresh;
-    if (rawRefresh) {
-      try {
-        refreshToken = decodeURIComponent(rawRefresh);
-      } catch {
-        refreshToken = rawRefresh;
+    const bridge = this.getBridge();
+    if (bridge) {
+      const cookies = await bridge.cookies();
+      const clean = (value?: string) => (value ?? '').replace(/^"|"$/g, '').trim();
+      const vid = clean(cookies.wr_vid ?? cookies.vid);
+      const rawRefresh = clean(cookies.wr_rt);
+      let refreshToken = rawRefresh;
+      if (rawRefresh) {
+        try {
+          refreshToken = decodeURIComponent(rawRefresh);
+        } catch {
+          refreshToken = rawRefresh;
+        }
+      }
+      if (vid && refreshToken) {
+        try {
+          const deviceId =
+            (await this.readStoredDeviceId()) ?? (await this.clientDeviceId());
+          const auth = await this.loginWithRefreshToken(
+            vid,
+            refreshToken,
+            deviceId
+          );
+          await this.saveClientAuth(auth);
+          this.clientAuthSource = 'refresh-token';
+          this.clientLoginError = '';
+          this.hooks.onClientAuthChange?.(true);
+          return auth;
+        } catch (error) {
+          this.clientLoginError =
+            error instanceof Error ? error.message : String(error);
+        }
       }
     }
-
-    let lastError: unknown;
-    if (refreshToken) {
-      try {
-        const auth = await this.loginWithRefreshToken(vid, refreshToken);
-        this.clientAuthSource = 'refresh-token';
-        await this.saveClientAuth(auth);
-        return auth;
-      } catch (error) {
-        lastError = error;
-        this.clientLoginError =
-          error instanceof Error ? error.message : String(error);
-      }
-    }
-    if (vid && wrSkey) {
-      this.clientAuthSource = 'wr-skey';
-      return { vid, skey: wrSkey, at: Date.now() };
-    }
-    throw lastError instanceof Error
-      ? lastError
-      : new WereadError('网页登录没有可用的客户端写权限凭据');
+    throw new WereadError(
+      this.clientLoginError
+        ? `没有可用的客户端写权限凭据：${this.clientLoginError}`
+        : '没有可用的客户端写权限凭据，请到「我的 → 书架写权限」扫码启用'
+    );
   }
 
-  private async loginWithRefreshToken(
-    fallbackVid: string,
-    refreshToken: string
-  ): Promise<ClientAuth> {
-    const bridge = this.handle();
-    const timestamp = Date.now();
-    const random = Math.floor(Math.random() * 100000);
-    const deviceId = await this.clientDeviceId();
-    const signature = sha256(`${timestamp}${deviceId}${random}`);
-    let response;
+  private async mobileRaw(
+    path: string,
+    method: 'GET' | 'POST',
+    body?: unknown,
+    auth?: ClientAuth
+  ): Promise<{ status: number; text: string; payload: any }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    const headers: Record<string, string> = {
+      ...MOBILE_VERSION_HEADERS,
+      'User-Agent': MOBILE_UA,
+    };
+    if (auth) {
+      headers.vid = auth.vid;
+      headers.accessToken = auth.accessToken;
+    }
+    const init: RequestInit = {
+      method,
+      headers,
+      signal: controller.signal,
+    };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json; charset=UTF-8';
+      init.body = JSON.stringify(body);
+    }
     try {
-      // Use the logged-in WebView's network stack: i.weread.qq.com allows
-      // CORS for weread.qq.com, while a native fetch can fail TLS here.
-      response = await bridge.clientRequest('/login', {
-        deviceId,
-        refCgi: '',
-        refreshToken,
-        timestamp,
-        random,
-        signature,
-        deviceName: 'Android',
-        deviceType: 3,
-        inBackground: 0,
-        trackId: '',
-        kickType: 0,
-      });
+      const response = await fetch(`${MOBILE_ORIGIN}${path}`, init);
+      const text = await response.text();
+      let payload: any = null;
+      try {
+        payload = text ? JSON.parse(text) : null;
+      } catch {
+        payload = null;
+      }
+      return { status: response.status, text, payload };
     } catch (error) {
       throw new WereadError(
-        `微信读书客户端登录请求失败：${
+        `微信读书客户端请求失败：${
           error instanceof Error ? error.message : String(error)
         }`
       );
+    } finally {
+      clearTimeout(timer);
     }
-    let payload: any = null;
-    try {
-      payload = JSON.parse(response.text);
-    } catch {
-      payload = null;
-    }
-    if (response.status < 200 || response.status >= 400) {
-      const code = num(payload?.errcode) ?? num(payload?.errCode);
-      const message = str(payload?.errmsg) ?? str(payload?.errMsg);
+  }
+
+  private async mobileLogin(body: Record<string, unknown>): Promise<any> {
+    const result = await this.mobileRaw('/login', 'POST', body);
+    const code = num(result.payload?.errCode) ?? num(result.payload?.errcode);
+    const message = str(result.payload?.errMsg) ?? str(result.payload?.errmsg);
+    if (result.status < 200 || result.status >= 400) {
       throw new WereadError(
-        `微信读书客户端登录 HTTP ${response.status}${
-          code !== undefined
-            ? `（${code}${message ? `：${message}` : ''}）`
-            : ''
-        }`
+        `微信读书客户端登录失败：HTTP ${result.status}${
+          message ? ` ${message}` : ''
+        }${code !== undefined && code !== 0 ? `（${code}）` : ''}`
       );
     }
-    if (!payload) {
+    if (!result.payload) {
       throw new WereadError('微信读书客户端登录返回的不是 JSON');
     }
-    const code = num(payload?.errcode) ?? num(payload?.errCode);
     if (code !== undefined && code !== 0) {
-      const message = str(payload?.errmsg) ?? str(payload?.errMsg);
       throw new WereadError(
         `微信读书客户端登录失败 ${code}${message ? `：${message}` : ''}`
       );
     }
+    return result.payload;
+  }
+
+  private async loginWithRefreshToken(
+    fallbackVid: string,
+    refreshToken: string,
+    existingDeviceId?: string
+  ): Promise<ClientAuth> {
+    const deviceId =
+      existingDeviceId ||
+      (await this.readStoredDeviceId()) ||
+      (await this.clientDeviceId());
+    const timestamp = Date.now();
+    const random = Math.floor(Math.random() * 1000) + 1;
+    const payload = await this.mobileLogin({
+      deviceId,
+      deviceName: MOBILE_DEVICE_NAME,
+      deviceType: MOBILE_DEVICE_TYPE,
+      inBackground: 0,
+      kickType: 1,
+      random,
+      refCgi: '',
+      refreshToken,
+      signature: sha256(`${timestamp}${deviceId}${random}`),
+      timestamp,
+      trackId: '',
+    });
     const data = rec(payload?.data ?? payload);
-    const nextVid = str(data.vid) ?? fallbackVid;
-    const accessToken = str(data.accessToken);
-    const skey = str(data.skey) ?? accessToken;
-    if (!nextVid || !skey) {
-      throw new WereadError('微信读书客户端登录没有返回 vid/skey');
+    const vid = str(data.vid) ?? fallbackVid;
+    const accessToken = str(data.accessToken) ?? str(data.skey);
+    const nextRefresh = str(data.refreshToken) ?? refreshToken;
+    if (!vid || !accessToken) {
+      throw new WereadError('微信读书客户端登录没有返回 accessToken');
+    }
+    if (fallbackVid && vid !== fallbackVid) {
+      throw new WereadError('微信读书客户端刷新返回了另一个账号的凭据');
     }
     return {
-      vid: nextVid,
-      skey,
-      accessToken: accessToken ?? skey,
-      refreshToken: str(data.refreshToken) ?? refreshToken,
+      vid,
+      accessToken,
+      refreshToken: nextRefresh,
+      deviceId,
       at: Date.now(),
     };
   }
 
   private async clientAuth(force = false): Promise<ClientAuth> {
-    if (
-      !force &&
-      this.clientAuthCache &&
-      Date.now() - this.clientAuthCache.at < CLIENT_AUTH_TTL
-    ) {
+    if (!force && this.clientAuthCache) {
       return this.clientAuthCache;
     }
     if (!this.clientAuthPromise) {
       this.clientAuthPromise = (async () => {
         const stored = await this.loadStoredClientAuth();
-        if (stored) {
-          if (!force && Date.now() - stored.at < CLIENT_AUTH_TTL) {
-            this.clientAuthSource = 'stored';
-            return stored;
-          }
-          if (stored.refreshToken) {
-            try {
-              const refreshed = await this.loginWithRefreshToken(
-                stored.vid,
-                stored.refreshToken
-              );
-              await this.saveClientAuth(refreshed);
-              this.clientAuthSource = 'client-refresh';
-              return refreshed;
-            } catch (error) {
-              this.clientLoginError =
-                error instanceof Error ? error.message : String(error);
-            }
-          }
+        if (stored && !force) {
           this.clientAuthSource = 'stored';
           return stored;
         }
-        return this.clientLogin();
+        if (stored?.refreshToken && stored.deviceId) {
+          try {
+            const refreshed = await this.loginWithRefreshToken(
+              stored.vid,
+              stored.refreshToken,
+              stored.deviceId
+            );
+            await this.saveClientAuth(refreshed);
+            this.clientAuthSource = 'client-refresh';
+            this.clientLoginError = '';
+            this.hooks.onClientAuthChange?.(true);
+            return refreshed;
+          } catch (error) {
+            this.clientLoginError =
+              error instanceof Error ? error.message : String(error);
+            if (force) {
+              if (
+                /HTTP 401|HTTP 403|鉴权失败|登录失效|登录失败/.test(
+                  this.clientLoginError
+                )
+              ) {
+                this.clientAuthCache = null;
+                try {
+                  await SecureStore.deleteItemAsync(CLIENT_AUTH_STORE);
+                } catch {
+                  // Ignore storage cleanup errors.
+                }
+                this.hooks.onClientAuthChange?.(false);
+              }
+              throw new WereadError(
+                `书架写权限已失效，请到「我的 → 书架写权限」重新扫码：${this.clientLoginError}`
+              );
+            }
+          }
+        }
+        if (stored) {
+          this.clientAuthSource = 'stored';
+          if (!force) return stored;
+          this.hooks.onClientAuthChange?.(false);
+          throw new WereadError(
+            '书架写权限已失效，请到「我的 → 书架写权限」重新扫码启用'
+          );
+        }
+        try {
+          const auth = await this.clientLogin();
+          this.hooks.onClientAuthChange?.(true);
+          return auth;
+        } catch (error) {
+          if (force) this.hooks.onClientAuthChange?.(false);
+          throw error;
+        }
       })()
         .then((auth) => {
           this.clientAuthCache = auth;
@@ -828,13 +1028,29 @@ export class WereadClient {
     return this.clientAuthPromise;
   }
 
-  private async clientDeviceId(): Promise<string> {
+  async ensureFreshClientAuth(
+    maxAgeMs = 45 * 60_000
+  ): Promise<ClientAuth | null> {
+    const stored = await this.getClientAuth();
+    if (!stored) return null;
+    if (Date.now() - stored.at <= maxAgeMs) return stored;
     try {
-      const existing = await SecureStore.getItemAsync(CLIENT_DEVICE_STORE);
-      if (existing) return existing;
-    } catch {
-      // Generate a new one below.
+      return await this.clientAuth(true);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        /HTTP 401|HTTP 403|鉴权失败|登录失效|登录失败|没有可用的客户端/.test(message)
+      ) {
+        this.hooks.onClientAuthChange?.(false);
+        return null;
+      }
+      return stored;
     }
+  }
+
+  private async clientDeviceId(): Promise<string> {
+    const existing = await this.readStoredDeviceId();
+    if (existing) return existing;
     const digits = Array.from({ length: 19 }, () =>
       Math.floor(Math.random() * 10)
     ).join('');
@@ -848,55 +1064,69 @@ export class WereadClient {
   }
 
   async requestClientQr(): Promise<{ uuid: string; qrDataUrl: string }> {
-    const bridge = this.handle();
-    let ticketResponse;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
     try {
-      ticketResponse = await bridge.clientRequest(
-        '/wxticket?nonceStr=weread',
-        undefined,
-        undefined,
-        'GET'
+      const ticketResponse = await fetch(
+        `${MOBILE_ORIGIN}/wxticket?nonceStr=weread`,
+        {
+          headers: {
+            ...MOBILE_VERSION_HEADERS,
+            'User-Agent': MOBILE_UA,
+          },
+          signal: controller.signal,
+        }
       );
+      const ticketText = await ticketResponse.text();
+      if (!ticketResponse.ok) {
+        throw new WereadError(
+          `获取微信读书客户端二维码失败：HTTP ${ticketResponse.status}`
+        );
+      }
+      let ticket: any = null;
+      try {
+        ticket = JSON.parse(ticketText);
+      } catch {
+        ticket = null;
+      }
+      const signature = str(ticket?.signature);
+      const timestamp = str(ticket?.timeStamp);
+      if (!signature || !timestamp) {
+        throw new WereadError('微信读书客户端二维码票据不完整');
+      }
+      const url = `https://open.weixin.qq.com/connect/sdk/qrconnect?appid=${WX_APPID}&noncestr=weread&timestamp=${encodeURIComponent(
+        timestamp
+      )}&scope=${encodeURIComponent(
+        WX_SCOPE
+      )}&signature=${encodeURIComponent(signature)}`;
+      const response = await fetch(url, {
+        headers: { 'User-Agent': MOBILE_UA },
+        signal: controller.signal,
+      });
+      const data = await response.json();
+      if (data?.errcode !== 0 || !str(data?.uuid)) {
+        throw new WereadError(
+          `微信读书客户端二维码获取失败：${String(
+            data?.errcode ?? response.status
+          )}`
+        );
+      }
+      const qr = rec(data.qrcode);
+      const base64 = str(qr.qrcodebase64);
+      return {
+        uuid: String(data.uuid),
+        qrDataUrl: base64 ? `data:image/jpeg;base64,${base64}` : '',
+      };
     } catch (error) {
+      if (error instanceof WereadError) throw error;
       throw new WereadError(
         `获取微信读书客户端二维码失败：${
           error instanceof Error ? error.message : String(error)
         }`
       );
+    } finally {
+      clearTimeout(timer);
     }
-    if (ticketResponse.status < 200 || ticketResponse.status >= 400) {
-      throw new WereadError(
-        `获取微信读书客户端二维码失败：HTTP ${ticketResponse.status}`
-      );
-    }
-    const ticket = JSON.parse(ticketResponse.text);
-    const signature = str(ticket.signature);
-    const timestamp = str(ticket.timeStamp);
-    if (!signature || !timestamp) {
-      throw new WereadError('微信读书客户端二维码票据不完整');
-    }
-    const url = `https://open.weixin.qq.com/connect/sdk/qrconnect?appid=${WX_APPID}&noncestr=weread&timestamp=${encodeURIComponent(
-      timestamp
-    )}&scope=${encodeURIComponent(WX_SCOPE)}&signature=${encodeURIComponent(
-      signature
-    )}`;
-    const response = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-    });
-    const data = await response.json();
-    if (data?.errcode !== 0 || !str(data?.uuid)) {
-      throw new WereadError(
-        `微信读书客户端二维码获取失败：${String(
-          data?.errcode ?? response.status
-        )}`
-      );
-    }
-    const qr = rec(data.qrcode);
-    const base64 = str(qr.qrcodebase64);
-    return {
-      uuid: String(data.uuid),
-      qrDataUrl: base64 ? `data:image/jpeg;base64,${base64}` : '',
-    };
   }
 
   async pollClientQr(
@@ -916,8 +1146,13 @@ export class WereadClient {
           signal: controller.signal,
         }
       );
+      if (!response.ok) {
+        throw new WereadError(
+          `微信读书客户端二维码状态查询失败：HTTP ${response.status}`
+        );
+      }
       const data = await response.json();
-      const code = Number(data?.wx_errcode);
+      const code = Number(data?.wx_errcode ?? data?.errcode);
       if (code === 405) {
         return { status: 'confirmed', code: str(data?.wx_code) };
       }
@@ -925,79 +1160,60 @@ export class WereadClient {
       if (code === 402) throw new WereadError('二维码已过期，请重新获取');
       if (code === 403) throw new WereadError('已在微信中取消登录');
       return { status: 'waiting' };
+    } catch (error) {
+      if (error instanceof WereadError) throw error;
+      if (error instanceof Error && error.name === 'AbortError') {
+        return { status: 'waiting' };
+      }
+      throw new WereadError(
+        `微信读书客户端二维码状态查询失败：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
     } finally {
       clearTimeout(timer);
     }
   }
 
   async exchangeClientLogin(code: string): Promise<ClientAuth> {
-    const bridge = this.handle();
     const deviceId = await this.clientDeviceId();
     const timestamp = Date.now();
-    const random = Math.floor(Math.random() * 100000);
-    const signature = sha256(`${timestamp}${deviceId}${random}`);
+    const random = Math.floor(Math.random() * 1000);
     const installId = `eink31${Array.from({ length: 26 }, () =>
       Math.floor(Math.random() * 10)
     ).join('')}`;
-    const response = await bridge.clientRequest('/login', {
+    const payload = await this.mobileLogin({
       appFirstInstall: 1,
       code,
       deviceId,
-      deviceName: 'Android',
+      deviceName: MOBILE_DEVICE_NAME,
+      deviceType: MOBILE_DEVICE_TYPE,
       installId,
       isAutoLogout: 0,
       isFromQrcode: 1,
       random,
-      signature,
+      signature: sha256(`${timestamp}${deviceId}${random}`),
       timestamp,
       trackId: '',
-      deviceType: 3,
     });
-    let payload: any = null;
-    try {
-      payload = JSON.parse(response.text);
-    } catch {
-      payload = null;
-    }
-    if (response.status < 200 || response.status >= 400) {
-      const codeValue = num(payload?.errcode) ?? num(payload?.errCode);
-      const message = str(payload?.errmsg) ?? str(payload?.errMsg);
-      throw new WereadError(
-        `微信读书客户端登录 HTTP ${response.status}${
-          codeValue !== undefined
-            ? `（${codeValue}${message ? `：${message}` : ''}）`
-            : ''
-        }`
-      );
-    }
-    if (!payload) throw new WereadError('微信读书客户端登录返回的不是 JSON');
-    const codeValue = num(payload?.errcode) ?? num(payload?.errCode);
-    if (codeValue !== undefined && codeValue !== 0) {
-      const message = str(payload?.errmsg) ?? str(payload?.errMsg);
-      throw new WereadError(
-        `微信读书客户端登录失败 ${codeValue}${
-          message ? `：${message}` : ''
-        }`
-      );
-    }
     const data = rec(payload?.data ?? payload);
     const vid = str(data.vid);
-    const accessToken = str(data.accessToken);
-    const skey = str(data.skey) ?? accessToken;
-    if (!vid || !skey) {
-      throw new WereadError('微信读书客户端登录没有返回 vid/skey');
+    const accessToken = str(data.accessToken) ?? str(data.skey);
+    const refreshToken = str(data.refreshToken) ?? '';
+    if (!vid || !accessToken || !refreshToken) {
+      throw new WereadError('微信读书客户端登录返回的凭据不完整');
     }
     const auth: ClientAuth = {
       vid,
-      skey,
-      accessToken: accessToken ?? skey,
-      refreshToken: str(data.refreshToken),
+      accessToken,
+      refreshToken,
+      deviceId,
       at: Date.now(),
     };
     await this.saveClientAuth(auth);
-    this.clientAuthCache = auth;
     this.clientAuthSource = 'client-qr';
     this.clientLoginError = '';
+    this.hooks.onClientAuthChange?.(true);
     return auth;
   }
 
@@ -1021,76 +1237,62 @@ export class WereadClient {
   }
 
   private async clientPost(path: string, body: unknown): Promise<any> {
-    const bridge = this.handle();
-    let lastError: unknown;
+    return this.clientRequestMobile('POST', path, body);
+  }
+
+  private async clientRequestMobile(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: unknown
+  ): Promise<any> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const auth = await this.clientAuth(attempt > 0);
-      try {
-        const response = await bridge.clientRequest(path, body, {
-          vid: auth.vid,
-          skey: auth.skey,
-          accessToken: auth.accessToken,
-        });
-        if (response.status < 200 || response.status >= 400) {
-          let payload: any = null;
-          try {
-            payload = JSON.parse(response.text);
-          } catch {
-            payload = null;
-          }
-          const code = num(payload?.errcode) ?? num(payload?.errCode);
-          const message = str(payload?.errmsg) ?? str(payload?.errMsg);
-          const detail =
+      const result = await this.mobileRaw(path, method, body, auth);
+      const payload = result.payload;
+      const code = num(payload?.errCode) ?? num(payload?.errcode);
+      const message = str(payload?.errMsg) ?? str(payload?.errmsg);
+      const authRejected =
+        result.status === 401 ||
+        code === -2012 ||
+        code === -2013 ||
+        code === -2005;
+      if (authRejected) {
+        if (attempt === 0) continue;
+        this.clientAuthCache = null;
+        try {
+          await SecureStore.deleteItemAsync(CLIENT_AUTH_STORE);
+        } catch {
+          // Ignore storage cleanup errors.
+        }
+        this.hooks.onClientAuthChange?.(false);
+        throw new WereadError(
+          `书架写权限已失效，请到「我的 → 书架写权限」重新扫码。${
+            message ?? ''
+          }`.trim()
+        );
+      }
+      if (!payload) {
+        if (result.status < 200 || result.status >= 400) {
+          throw new WereadError(`微信读书客户端接口 HTTP ${result.status}`);
+        }
+        throw new WereadError('微信读书客户端返回的不是 JSON');
+      }
+      if (
+        result.status < 200 ||
+        result.status >= 400 ||
+        (code !== undefined && code !== 0)
+      ) {
+        throw new WereadError(
+          `微信读书客户端接口 HTTP ${result.status}${
             code !== undefined
               ? `（${code}${message ? `：${message}` : ''}）`
-              : '';
-          const source = this.clientAuthSource
-            ? ` [${this.clientAuthSource}${
-                this.clientLoginError ? `；login: ${this.clientLoginError}` : ''
-              }]`
-            : '';
-          if (
-            attempt === 0 &&
-            (code === -2005 || code === -2012 || code === -2013)
-          ) {
-            lastError = new WereadError(
-              `微信读书客户端登录失效${detail}${source}`
-            );
-            continue;
-          }
-          throw new WereadError(
-            `微信读书客户端接口 HTTP ${response.status}${detail}${source}`
-          );
-        }
-        const text = response.text;
-        let payload: any;
-        try {
-          payload = JSON.parse(text);
-        } catch {
-          throw new WereadError('微信读书客户端返回的不是 JSON');
-        }
-        const code = num(payload?.errcode) ?? num(payload?.errCode);
-        if (code !== undefined && code !== 0) {
-          const message = str(payload?.errmsg) ?? str(payload?.errMsg);
-          if (attempt === 0 && [-2005, -2012, -2013].includes(code)) {
-            lastError = new WereadError(
-              `微信读书客户端登录失效 ${code}${message ? `：${message}` : ''}`
-            );
-            continue;
-          }
-          throw new WereadError(
-            `微信读书客户端错误 ${code}${message ? `：${message}` : ''}`
-          );
-        }
-        return payload;
-      } catch (error) {
-        lastError = error;
-        if (attempt > 0) break;
+              : ''
+          }`
+        );
       }
+      return payload;
     }
-    throw lastError instanceof Error
-      ? lastError
-      : new WereadError('微信读书客户端请求失败');
+    throw new WereadError('微信读书客户端请求失败');
   }
 
   async fetchProfile(): Promise<{ vid?: string; nickname?: string; avatar?: string }> {
@@ -1182,41 +1384,7 @@ export class WereadClient {
   }
 
   async fetchClientShelf(): Promise<ShelfSnapshot> {
-    const auth = await this.clientAuth();
-    const query = [
-      'userFlag=0',
-      'synckey=',
-      'teenmode=0',
-      'album=1',
-      `vid=${encodeURIComponent(auth.vid)}`,
-      `skey=${encodeURIComponent(auth.skey)}`,
-      ...(auth.accessToken
-        ? [`accessToken=${encodeURIComponent(auth.accessToken)}`]
-        : []),
-      'v=10.2.1.87',
-    ].join('&');
-    const response = await this.handle().clientRequest(
-      `/shelf/sync?${query}`,
-      undefined,
-      undefined,
-      'GET'
-    );
-    if (response.status < 200 || response.status >= 400) {
-      throw new WereadError(`微信读书客户端书架 HTTP ${response.status}`);
-    }
-    let payload: any = null;
-    try {
-      payload = JSON.parse(response.text);
-    } catch {
-      payload = null;
-    }
-    const code = num(payload?.errcode) ?? num(payload?.errCode);
-    if (code !== undefined && code !== 0) {
-      const message = str(payload?.errmsg) ?? str(payload?.errMsg);
-      throw new WereadError(
-        `微信读书客户端书架错误 ${code}${message ? `：${message}` : ''}`
-      );
-    }
+    const payload = await this.clientRequestMobile('GET', '/shelf/sync');
     return this.mapShelf(rec(payload?.data ?? payload));
   }
 

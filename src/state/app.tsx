@@ -49,6 +49,7 @@ import {
   createQrLogin,
   fetchApiKeyWithToken,
   logQrLogin,
+  saveClientAuthCookies,
   saveQrLoginCookies,
 } from '@/lib/qrLogin';
 import type { ReadingTimePosition, WereadClient } from '@/lib/weread';
@@ -85,6 +86,7 @@ import type {
 
 const WEREAD_KEY = 'yah.weread.key';
 const LLM_KEY = 'yah.llm.key';
+const CLIENT_WEB_LINKED_KEY = 'yah.weread.clientWebLinked';
 
 /**
  * Older builds injected the whole OpenCode credential JSON blob
@@ -458,6 +460,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const llmKeyRef = useRef<string | undefined>(undefined);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const statusRef = useRef<WeReadStatus>({ loggedIn: false, hasApiKey: false });
+  const clientWebLinkedRef = useRef(false);
   const shelfRef = useRef<ShelfSnapshot | null>(null);
   const notebooksRef = useRef<Notebook[]>([]);
   const detailRef = useRef<BookDetail | null>(null);
@@ -584,16 +587,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const weread = useMemo(
-    () => new Weread(() => hostRef.current, () => wereadKeyRef.current),
+    () =>
+      new Weread(
+        () => hostRef.current,
+        () => wereadKeyRef.current,
+        {
+          onClientAuthChange: (enabled) => setClientWriteEnabled(enabled),
+          onClientCredentials: (auth) => {
+            if (clientWebLinkedRef.current) {
+              void saveClientAuthCookies(auth).catch(() => undefined);
+            }
+          },
+        }
+      ),
     []
   ) as WereadClient;
   const runner = useMemo(() => new AgentRunner(weread), [weread]);
 
   useEffect(() => {
-    void weread
-      .hasClientAuth()
-      .then(setClientWriteEnabled)
-      .catch(() => undefined);
+    let alive = true;
+    void (async () => {
+      try {
+        clientWebLinkedRef.current =
+          (await SecureStore.getItemAsync(CLIENT_WEB_LINKED_KEY).catch(
+            () => null
+          )) === '1';
+        if (!alive) return;
+        const auth = await weread.ensureFreshClientAuth();
+        if (!alive) return;
+        setClientWriteEnabled(Boolean(auth));
+      } catch (error) {
+        console.log(
+          '[client-sync] failed',
+          error instanceof Error ? error.message : String(error)
+        );
+        if (alive) {
+          const has = await weread.hasClientAuth().catch(() => false);
+          if (alive) setClientWriteEnabled(has);
+        }
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   }, [weread]);
 
   const shelfLoadingRef = useRef(false);
@@ -680,10 +716,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if (attempt < 2) await delay(600 + attempt * 400);
           }
         }
-        console.log(
-          '[shelf] load failed',
-          lastError instanceof Error ? lastError.message : String(lastError)
-        );
+        const shelfError =
+          lastError instanceof Error ? lastError.message : String(lastError);
+        console.log('[shelf] load failed', shelfError);
+        if (
+          /登录超时|用户不存在|鉴权失败|HTTP 401|网页错误 -(2010|2012|2013)/.test(
+            shelfError
+          )
+        ) {
+          setShowLogin(true);
+          const host = hostRef.current;
+          if (host) void host.loadLoginPage().catch(() => undefined);
+        }
       } finally {
         if (generation === shelfGenerationRef.current) {
           shelfLoadingRef.current = false;
@@ -824,41 +868,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [finishLogin]);
 
   const completeClientLogin = useCallback(async (): Promise<boolean> => {
-    const auth = await weread.getClientAuth();
+    const auth = await weread.ensureFreshClientAuth();
     if (!auth) return false;
-    const expires = new Date(Date.now() + 30 * 24 * 3600_000).toISOString();
-    const cookies: Array<{ name: string; value: string; httpOnly: boolean }> = [
-      { name: 'wr_vid', value: auth.vid, httpOnly: false },
-      {
-        name: 'wr_skey',
-        value: auth.accessToken ?? auth.skey,
-        httpOnly: true,
-      },
-    ];
-    if (auth.refreshToken) {
-      cookies.push({
-        name: 'wr_rt',
-        value: encodeURIComponent(auth.refreshToken),
-        httpOnly: true,
-      });
-    }
-    for (const cookie of cookies) {
-      await CookieManager.set(COOKIE_URL, {
-        name: cookie.name,
-        value: cookie.value,
-        domain: '.weread.qq.com',
-        path: '/',
-        secure: true,
-        httpOnly: cookie.httpOnly,
-        expires,
-      }).catch(() => undefined);
-    }
-    await CookieManager.flush().catch(() => undefined);
+    await saveClientAuthCookies(auth).catch(() => undefined);
     try {
       await weread.fetchShelf();
-    } catch {
+    } catch (error) {
+      console.log(
+        '[client-login] web shelf failed',
+        error instanceof Error ? error.message : String(error)
+      );
+      clientWebLinkedRef.current = false;
+      await SecureStore.deleteItemAsync(CLIENT_WEB_LINKED_KEY).catch(
+        () => undefined
+      );
       await Promise.all(
-        ['wr_vid', 'wr_skey', 'wr_rt'].map((name) =>
+        ['wr_vid', 'wr_skey', 'wr_rt', 'wr_fp', 'wr_ql'].map((name) =>
           CookieManager.clearByName(COOKIE_URL, name).catch(() => undefined)
         )
       );
@@ -867,6 +892,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       webLoginDetectedRef.current = false;
       return false;
     }
+    clientWebLinkedRef.current = true;
+    await SecureStore.setItemAsync(CLIENT_WEB_LINKED_KEY, '1').catch(
+      () => undefined
+    );
     await finishLogin();
     return true;
   }, [finishLogin, weread]);
@@ -1576,6 +1605,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void clearPendingLogin();
     setLoginState('idle');
     setLoginError(undefined);
+    clientWebLinkedRef.current = false;
+    await SecureStore.deleteItemAsync(CLIENT_WEB_LINKED_KEY).catch(
+      () => undefined
+    );
     await CookieManager.clearAll().catch(() => undefined);
     await weread.clearClientAuth().catch(() => undefined);
     setClientWriteEnabled(false);

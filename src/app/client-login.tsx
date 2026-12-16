@@ -73,10 +73,18 @@ export default function ClientLoginScreen() {
         const result = await pollClientQr(uuid);
         if (cancelled) return;
         if (result.status === 'confirmed' && result.code) {
-          setPhase('success');
           setMessage('登录成功，正在启用书架写权限…');
-          await exchangeClientLogin(result.code);
+          try {
+            await exchangeClientLogin(result.code);
+          } catch (error) {
+            if (!cancelled) {
+              setPhase('error');
+              setMessage(error instanceof Error ? error.message : String(error));
+            }
+            return;
+          }
           if (!cancelled) {
+            setPhase('success');
             setMessage('书架写权限已启用');
             setTimeout(() => {
               if (!cancelled) router.back();

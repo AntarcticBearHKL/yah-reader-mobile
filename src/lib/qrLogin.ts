@@ -289,6 +289,40 @@ export async function fetchApiKeyWithToken(
   }
 }
 
+export async function saveClientAuthCookies(auth: {
+  vid: string;
+  accessToken: string;
+  refreshToken?: string;
+}) {
+  let fingerprint: string;
+  try {
+    const existing = await CookieManager.get(`${ORIGIN}/`, false);
+    fingerprint = existing?.wr_fp?.value || (await freshFingerprint());
+  } catch {
+    fingerprint = await freshFingerprint();
+  }
+  await setCookie({
+    name: 'wr_fp',
+    value: fingerprint,
+    maxAge: 365 * 24 * 60 * 60,
+  });
+  await setCookie({ name: 'wr_vid', value: auth.vid });
+  await setCookie({
+    name: 'wr_skey',
+    value: auth.accessToken,
+    httpOnly: true,
+  });
+  await setCookie({ name: 'wr_ql', value: '0' });
+  if (auth.refreshToken) {
+    await setCookie({
+      name: 'wr_rt',
+      value: encodeURIComponent(auth.refreshToken),
+      httpOnly: true,
+    });
+  }
+  await CookieManager.flush().catch(() => undefined);
+}
+
 export async function saveQrLoginCookies(
   result: QrLoginPoll,
   fingerprint: string

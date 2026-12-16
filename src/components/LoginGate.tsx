@@ -68,6 +68,10 @@ export function LoginGate() {
   const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const debugRef = useRef<any>(null);
   const qrRef = useRef<any>(null);
+  const clientConfirmingRef = useRef(false);
+  const clientPhaseRef = useRef(clientPhase);
+  clientPhaseRef.current = clientPhase;
+  const clientRequestIdRef = useRef(0);
 
   useEffect(() => {
     gateAlive.current = true;
@@ -147,17 +151,21 @@ export function LoginGate() {
   };
 
   const startClientQr = async (attempt = 0) => {
+    const requestId = ++clientRequestIdRef.current;
+    clientConfirmingRef.current = false;
     setClientPhase('loading');
     setClientQr('');
     setClientUuid('');
     setClientError('');
     try {
       const result = await requestClientQr();
+      if (requestId !== clientRequestIdRef.current || !gateAlive.current) return;
       setClientUuid(result.uuid);
       setClientQr(result.qrDataUrl);
       setClientPhase('waiting');
       logLogin('客户端二维码已生成');
     } catch (error) {
+      if (requestId !== clientRequestIdRef.current || !gateAlive.current) return;
       const message = error instanceof Error ? error.message : String(error);
       if (
         attempt < 20 &&
@@ -174,43 +182,74 @@ export function LoginGate() {
     }
   };
 
-  // The client login is the primary path: it grants shelf writes and tries to
-  // seed the web session. If the client token cannot read the web shelf, the
-  // gate falls back to the old web QR flow for reading.
+  // The client QR login is the primary path: it logs into the e-ink client
+  // (granting shelf writes) and seeds the web cookies needed for reading.
   useEffect(() => {
     if (!showLogin) return;
+    let cancelled = false;
     if (clientWriteEnabled) {
-      setUseWeb(true);
-      return;
+      void (async () => {
+        const ok = await completeClientLogin();
+        if (!ok && !cancelled && gateAlive.current) {
+          setUseWeb(false);
+          await startClientQr();
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
     }
     setUseWeb(false);
     void startClientQr();
+    // Only react to the login sheet opening; clientWriteEnabled changes while
+    // this sheet is open (right after a scan) must not restart the flow.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showLogin, clientWriteEnabled]);
+  }, [showLogin]);
 
   useEffect(() => {
-    if (!showLogin || useWeb || !clientUuid || clientPhase === 'error') return;
+    if (
+      !showLogin ||
+      useWeb ||
+      !clientUuid ||
+      clientPhaseRef.current === 'error'
+    ) {
+      return;
+    }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
+      if (cancelled || clientConfirmingRef.current) return;
       try {
         const result = await pollClientQr(clientUuid);
         if (cancelled) return;
         if (result.status === 'confirmed' && result.code) {
+          clientConfirmingRef.current = true;
           setClientPhase('scanned');
-          await exchangeClientLogin(result.code);
-          const ok = await completeClientLogin();
-          if (!ok) {
-            setUseWeb(true);
-            setClientPhase('idle');
-            logLogin('客户端登录成功，但阅读会话需要网页二维码');
-            await refreshQr();
+          try {
+            await exchangeClientLogin(result.code);
+            const ok = await completeClientLogin();
+            if (!ok && gateAlive.current) {
+              setUseWeb(true);
+              setClientPhase('idle');
+              logLogin('客户端登录成功，但阅读会话需要网页二维码');
+              await refreshQr();
+            }
+          } catch (error) {
+            if (gateAlive.current) {
+              const message =
+                error instanceof Error ? error.message : String(error);
+              setClientPhase('error');
+              setClientError(message);
+              logLogin(`客户端登录失败：${message}`);
+            }
           }
           return;
         }
         if (result.status === 'scanned') {
-          setClientPhase('scanned');
-        } else {
+          if (clientPhaseRef.current !== 'scanned') {
+            setClientPhase('scanned');
+          }
+        } else if (clientPhaseRef.current !== 'waiting') {
           setClientPhase('waiting');
         }
       } catch (error) {
@@ -223,7 +262,9 @@ export function LoginGate() {
         }
         setClientError(message);
       }
-      if (!cancelled) timer = setTimeout(poll, 800);
+      if (!cancelled && !clientConfirmingRef.current) {
+        timer = setTimeout(poll, 800);
+      }
     };
     timer = setTimeout(poll, 400);
     return () => {
@@ -231,7 +272,6 @@ export function LoginGate() {
       if (timer) clearTimeout(timer);
     };
   }, [
-    clientPhase,
     clientUuid,
     completeClientLogin,
     exchangeClientLogin,
@@ -540,22 +580,6 @@ export function LoginGate() {
               size={19}
             />
           </View>
-
-          {clientMode ? (
-            <Pressable
-              onPress={() => {
-                setUseWeb(true);
-                void refreshQr();
-              }}
-              style={({ pressed }) => [
-                styles.webLink,
-                pressed ? styles.pressed : null,
-              ]}>
-              <Text style={styles.webLinkText}>
-                只用网页登录阅读（不启用书架写权限）
-              </Text>
-            </Pressable>
-          ) : null}
 
           {loginDebug.length ? (
             <View style={styles.debugBox}>
