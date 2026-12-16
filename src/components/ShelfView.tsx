@@ -120,8 +120,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
-  const atTop = useRef(true);
-  const dragStartAtTop = useRef(false);
   const blurTarget = useRef<ViewInstance>(null);
 
   // The home screen is the app root: swallow Android back/gesture-back so it
@@ -195,20 +193,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     [openGroup]
   );
 
-  const onScroll = (event: any) => {
-    atTop.current = event.nativeEvent.contentOffset.y <= 0;
-  };
-
-  const onScrollBeginDrag = () => {
-    dragStartAtTop.current = atTop.current;
-  };
-
-  const onScrollEndDrag = (event: any) => {
-    if (!dragStartAtTop.current) return;
-    dragStartAtTop.current = false;
-    if (event.nativeEvent.contentOffset.y <= 0) setSearchOpen(true);
-  };
-
   const searchHeader = searchOpen ? (
     <View style={[styles.searchHeader, { paddingTop: insets.top + 10 }]}>
       <View style={styles.searchBox}>
@@ -278,10 +262,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               initialNumToRender={16}
               maxToRenderPerBatch={16}
               windowSize={9}
-              scrollEventThrottle={16}
-              onScroll={onScroll}
-              onScrollBeginDrag={onScrollBeginDrag}
-              onScrollEndDrag={onScrollEndDrag}
               ListEmptyComponent={<EmptyMark />}
             />
           </>
@@ -295,15 +275,11 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               styles.home,
               {
                 paddingTop: insets.top + 12,
-                paddingBottom: insets.bottom + 252,
+                paddingBottom: Math.max(insets.bottom + 28, 40),
                 flexGrow: cards.length ? 0 : 1,
               },
             ]}
             showsVerticalScrollIndicator={false}
-            scrollEventThrottle={16}
-            onScroll={onScroll}
-            onScrollBeginDrag={onScrollBeginDrag}
-            onScrollEndDrag={onScrollEndDrag}
             initialNumToRender={4}
             maxToRenderPerBatch={4}
             updateCellsBatchingPeriod={40}
@@ -314,7 +290,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               cards.length ? (
                 <View style={styles.footer}>
                   <Text style={styles.shelfFooter}>
-                    共 {books.length} 本 · 下拉搜索全部书籍
+                    共 {books.length} 本
                   </Text>
                 </View>
               ) : undefined
@@ -343,6 +319,20 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
             ]}>
             <Sparkles size={22} color={colors.accentDeep} strokeWidth={1.9} />
             <Text style={styles.sideLabel}>AI</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="搜索书籍"
+            onPress={() => {
+              setQuery('');
+              setSearchOpen(true);
+            }}
+            style={({ pressed }) => [
+              styles.sideButton,
+              pressed ? styles.pressed : null,
+            ]}>
+            <Search size={21} color={colors.accentDeep} strokeWidth={1.9} />
+            <Text style={styles.sideLabel}>搜索</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -417,7 +407,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.three,
   },
   home: {
-    paddingHorizontal: spacing.three,
+    paddingLeft: spacing.three,
+    paddingRight: spacing.three + 68,
   },
   folderSeparator: {
     height: StyleSheet.hairlineWidth,
@@ -499,7 +490,7 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
   },
   footer: {
-    marginTop: 24,
+    marginTop: 18,
     alignItems: 'center',
     gap: 12,
   },
