@@ -16,7 +16,14 @@ import type {
 import { sha256 } from 'js-sha256';
 import * as SecureStore from 'expo-secure-store';
 import type { WebViewHostHandle } from './bridge';
-import { encodeReaderId, parseChapterBlocks, decodeChapterParts, readerChecksum, WereadError } from './chapter';
+import {
+  encodeReaderId,
+  parseChapterBlocks,
+  parsePlainTextBlocks,
+  decodeChapterParts,
+  readerChecksum,
+  WereadError,
+} from './chapter';
 import { GATEWAY, ORIGIN, SKILL_VERSION, TIMEOUT_MS, UA } from './constants';
 import { dbDelete, dbDeletePrefix } from './db';
 
@@ -550,18 +557,40 @@ export class WereadClient {
             };
             payload.s = readerChecksum(payload);
             const part = await this.webPostRaw(`/web/book/chapter/e_${index}`, payload);
-            if (part.startsWith('{')) {
-              throw new WereadError(`chapter unavailable: ${part.slice(0, 200)}`);
-            }
             return part.startsWith('"') ? (JSON.parse(part) as string) : part;
           })
         );
 
-        const html = decodeChapterParts(parts);
+        // TXT-format books (legacy catalog entries) return a plain JSON
+        // chapter envelope with a `content` string instead of the encrypted
+        // HTML parts used by EPUB books.
+        const jsonPart = parts.find((part) => part.trimStart().startsWith('{'));
+        let blocks: ChapterContent['blocks'];
+        if (jsonPart) {
+          let payload: any;
+          try {
+            payload = JSON.parse(jsonPart);
+          } catch {
+            payload = null;
+          }
+          if (payload && typeof payload.content === 'string') {
+            const text = payload.content;
+            blocks = /<\/?[a-z][^>]*>/i.test(text)
+              ? parseChapterBlocks(text)
+              : parsePlainTextBlocks(text);
+          } else {
+            throw new WereadError(
+              `chapter unavailable: ${jsonPart.slice(0, 200)}`
+            );
+          }
+        } else {
+          const html = decodeChapterParts(parts);
+          blocks = parseChapterBlocks(html);
+        }
         const content: ChapterContent = {
           bookId,
           chapterUid,
-          blocks: parseChapterBlocks(html),
+          blocks,
         };
         this.chapterCache.set(key, { content, at: Date.now() });
         return content;

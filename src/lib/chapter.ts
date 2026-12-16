@@ -110,6 +110,16 @@ function stripHtml(text: string): string {
   return decodeEntities(text.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 }
 
+export function parsePlainTextBlocks(text: string): ChapterBlock[] {
+  const blocks: ChapterBlock[] = [];
+  const normalized = text.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+  for (const raw of normalized.split(/\n+/)) {
+    const line = raw.replace(/[ \t]+/g, ' ').trim();
+    if (line) blocks.push({ type: 'p', text: line });
+  }
+  return blocks;
+}
+
 export function parseChapterBlocks(html: string): ChapterBlock[] {
   const body = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? html;
   const marked = body
