@@ -407,8 +407,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.three,
   },
   home: {
-    paddingLeft: spacing.three,
-    paddingRight: spacing.three + 68,
+    paddingHorizontal: spacing.three,
   },
   folderSeparator: {
     height: StyleSheet.hairlineWidth,
