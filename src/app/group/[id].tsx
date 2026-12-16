@@ -61,11 +61,19 @@ export default function ShelfGroupScreen() {
   const insets = useSafeAreaInsets();
   const { shelf, loadBook } = useApp();
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [showList, setShowList] = useState(false);
   const archiveId = Number(id);
   const books = useMemo(
     () => groupBooksForArchive(shelf, archiveId),
     [archiveId, shelf]
   );
+
+  // Commit the near-empty screen first so the tap switches pages immediately;
+  // rows and cover images mount on the next frame after navigation has begun.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setShowList(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -99,7 +107,8 @@ export default function ShelfGroupScreen() {
 
   return (
     <View style={styles.page}>
-      <FlatList
+      {showList ? (
+        <FlatList
         data={data}
         keyExtractor={groupBookKey}
         renderItem={renderItem}
@@ -130,7 +139,8 @@ export default function ShelfGroupScreen() {
         updateCellsBatchingPeriod={40}
         windowSize={5}
         removeClippedSubviews
-      />
+        />
+      ) : null}
     </View>
   );
 }
