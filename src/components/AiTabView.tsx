@@ -12,6 +12,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator as NativeSpinner,
+  Animated,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -34,12 +35,7 @@ import type {
   AgentMessage,
 } from '@/types';
 import { useApp } from '@/state/app';
-import { Markdown, markdownExcerpt } from './Markdown';
-
-function clip(text: string, length = 90): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  return clean.length > length ? `${clean.slice(0, length)}…` : clean;
-}
+import { Markdown } from './Markdown';
 
 function prettyJson(value?: string): string {
   if (!value) return '（空）';
@@ -56,77 +52,128 @@ function formatDuration(ms?: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function timeLabel(ts: number): string {
-  return new Date(ts).toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+function formatElapsed(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSeconds = Math.round(ms / 1000);
+  return `${Math.floor(totalSeconds / 60)}m ${totalSeconds % 60}s`;
 }
 
-function CollapsibleBlock({
+function useElapsed(startedAt: number, running: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, [running, startedAt]);
+  return running ? Math.max(0, now - startedAt) : 0;
+}
+
+function BlinkingCursor() {
+  const opacity = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(opacity, {
+          toValue: 0,
+          duration: 450,
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacity, {
+          toValue: 1,
+          duration: 450,
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      opacity.setValue(1);
+    };
+  }, [opacity]);
+  return <Animated.View style={[styles.cursor, { opacity }]} />;
+}
+
+function TraceCard({
   title,
-  meta,
-  preview,
+  right,
   tone = 'neutral',
-  defaultOpen = false,
+  defaultOpen = true,
+  running = false,
   children,
 }: {
   title: string;
-  meta?: string;
-  preview?: string;
-  tone?: 'neutral' | 'system' | 'thinking' | 'tool' | 'reply' | 'user';
+  right?: string;
+  tone?: 'neutral' | 'system' | 'thinking' | 'tool';
   defaultOpen?: boolean;
+  running?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const accent =
     tone === 'tool'
       ? colors.toolCall
-      : tone === 'reply'
+      : tone === 'thinking'
         ? colors.accentDeep
-        : tone === 'user'
-          ? colors.userBubble
-          : colors.faint;
+        : colors.faint;
   return (
-    <View style={[styles.block, tone === 'reply' ? styles.blockReply : null]}>
+    <View
+      style={[
+        styles.traceCard,
+        tone === 'tool' ? styles.traceCardTool : null,
+        tone === 'thinking' ? styles.traceCardThinking : null,
+      ]}>
       <Pressable
         onPress={() => setOpen((value) => !value)}
-        style={({ pressed }) => [styles.blockHead, pressed ? styles.pressed : null]}>
-        <View style={[styles.blockDot, { backgroundColor: accent }]} />
-        <View style={styles.blockHeadText}>
-          <Text style={styles.blockTitle}>{title}</Text>
-          {meta ? (
-            <Text style={styles.blockMeta} numberOfLines={1}>
-              {meta}
-            </Text>
-          ) : null}
-        </View>
-        {open ? (
-          <ChevronUp size={14} color={colors.faint} strokeWidth={1.8} />
+        style={({ pressed }) => [
+          styles.traceHead,
+          pressed ? styles.pressed : null,
+        ]}>
+        {running ? (
+          <NativeSpinner
+            size="small"
+            color={colors.toolCall}
+            style={styles.traceSpinner}
+          />
         ) : (
-          <ChevronDown size={14} color={colors.faint} strokeWidth={1.8} />
+          <View style={[styles.traceDot, { backgroundColor: accent }]} />
         )}
-      </Pressable>
-      {!open && preview ? (
-        <Text style={styles.blockPreview} numberOfLines={2}>
-          {preview}
+        <Text style={styles.traceTitle} numberOfLines={1}>
+          {title}
         </Text>
-      ) : null}
-      {open ? <View style={styles.blockBody}>{children}</View> : null}
+        <View style={styles.traceHeadRight}>
+          {right ? <Text style={styles.traceRight}>{right}</Text> : null}
+          {open ? (
+            <ChevronUp size={14} color={colors.faint} strokeWidth={1.8} />
+          ) : (
+            <ChevronDown size={14} color={colors.faint} strokeWidth={1.8} />
+          )}
+        </View>
+      </Pressable>
+      {open ? <View style={styles.traceBody}>{children}</View> : null}
     </View>
   );
 }
 
 function ToolCallBlock({ call }: { call: AgentDebugCall }) {
+  const running = call.status === 'running';
+  const status = running
+    ? '执行中'
+    : call.status === 'error'
+      ? '失败'
+      : '完成';
+  const right = `${status}${
+    call.durationMs !== undefined ? ` · ${formatDuration(call.durationMs)}` : ''
+  }`;
   return (
-    <CollapsibleBlock
+    <TraceCard
       title={`工具 · ${call.label}`}
-      meta={`${call.name} · ${call.status === 'error' ? '失败' : '完成'}${
-        call.durationMs !== undefined ? ` · ${formatDuration(call.durationMs)}` : ''
-      }`}
-      preview={clip(call.result ?? call.error ?? '（等待结果）', 110)}
-      tone="tool">
-      <Text style={styles.codeLabel}>参数</Text>
+      right={right}
+      tone="tool"
+      running={running}>
+      <Text style={styles.codeLabel}>参数 · {call.name}</Text>
       <Text style={styles.code} selectable>
         {prettyJson(call.arguments)}
       </Text>
@@ -134,16 +181,24 @@ function ToolCallBlock({ call }: { call: AgentDebugCall }) {
         <Text style={styles.truncated}>参数已截断</Text>
       ) : null}
       <Text style={styles.codeLabel}>结果</Text>
-      <ToolResult call={call} />
-      {call.resultTruncated ? (
-        <Text style={styles.truncated}>结果已截断（原 {call.resultChars} 字符）</Text>
-      ) : null}
-      {call.error ? (
-        <Text style={styles.errorText} selectable>
-          {call.error}
-        </Text>
-      ) : null}
-    </CollapsibleBlock>
+      {running ? (
+        <Text style={styles.muted}>正在执行…</Text>
+      ) : (
+        <>
+          <ToolResult call={call} />
+          {call.resultTruncated ? (
+            <Text style={styles.truncated}>
+              结果已截断（原 {call.resultChars} 字符）
+            </Text>
+          ) : null}
+          {call.error ? (
+            <Text style={styles.errorText} selectable>
+              {call.error}
+            </Text>
+          ) : null}
+        </>
+      )}
+    </TraceCard>
   );
 }
 
@@ -568,67 +623,92 @@ function ToolResult({ call }: { call: AgentDebugCall }) {
 }
 
 function ThinkingBlock({ step }: { step: AgentDebugStep }) {
+  const reasoning = step.reasoning?.trim() ? step.reasoning : '';
+  const preToolText =
+    step.calls.length > 0 ? (step.response ?? '').trim() : '';
+  if (!reasoning && !preToolText && !step.error) return null;
   return (
-    <CollapsibleBlock
-      title={`思考 · 第 ${step.round} 轮`}
-      meta={`${formatDuration(step.durationMs)}${
-        step.calls.length ? ` · ${step.calls.length} 次工具调用` : ''
-      }`}
-      preview={step.response ? clip(step.response, 110) : '这一轮直接发起工具调用'}
-      tone="thinking">
-      {step.response ? (
+    <TraceCard
+      title="思考"
+      tone="thinking"
+      right={
+        step.durationMs !== undefined
+          ? formatDuration(step.durationMs)
+          : undefined
+      }>
+      {reasoning ? (
         <Text style={styles.thinkingText} selectable>
-          {step.response}
+          {reasoning}
         </Text>
-      ) : (
-        <Text style={styles.muted}>这一轮没有文字思考，直接调用了工具。</Text>
-      )}
+      ) : null}
+      {reasoning && preToolText ? <View style={styles.thinkingLine} /> : null}
+      {preToolText ? (
+        <Text style={styles.thinkingText} selectable>
+          {preToolText}
+        </Text>
+      ) : null}
       {step.error ? (
         <Text style={styles.errorText} selectable>
           {step.error}
         </Text>
       ) : null}
-    </CollapsibleBlock>
+    </TraceCard>
   );
 }
 
 function ReplyBlock({ message }: { message: AgentMessage }) {
-  const debug = message.debug;
-  const callCount = debug?.steps.reduce((sum, step) => sum + step.calls.length, 0) ?? 0;
+  const streaming = Boolean(message.pending);
+  const startedAt = message.debug?.startedAt ?? message.createdAt;
+  const elapsed = useElapsed(startedAt, streaming);
+  const finishedDuration =
+    message.durationMs ??
+    (message.debug?.finishedAt !== undefined
+      ? message.debug.finishedAt - message.debug.startedAt
+      : undefined);
+  const duration = streaming ? elapsed : finishedDuration;
+  const content = message.content;
+  const hasContent = Boolean(content.trim());
   return (
-    <CollapsibleBlock
-      title="回复"
-      meta={`${debug ? `${debug.steps.length} 轮 · ${callCount} 次工具 · ` : ''}${timeLabel(
-        message.createdAt
-      )}`}
-      preview={markdownExcerpt(message.content || '（正在生成…）', 110)}
-      tone="reply">
-      <Markdown text={message.content || '（空）'} />
-      {message.pending ? (
-        <View style={styles.pendingRow}>
-          <NativeSpinner size="small" color={colors.accent} />
-          <Text style={styles.muted}>仍在生成…</Text>
+    <View
+      style={[styles.replyCard, message.error ? styles.replyCardError : null]}>
+      {hasContent ? <Markdown text={content} /> : null}
+      {streaming ? (
+        <View
+          style={[
+            styles.cursorRow,
+            hasContent ? styles.cursorRowAfterText : null,
+          ]}>
+          <BlinkingCursor />
         </View>
       ) : null}
-      <Text style={styles.replySource}>
-        {message.source === 'llm' ? '模型回答' : message.error ? '调用失败' : '本机'}
-        {debug?.usage ? ' · 有 token 用量记录' : ''}
-      </Text>
-    </CollapsibleBlock>
+      {!streaming && !hasContent ? (
+        <Text style={styles.muted}>（空）</Text>
+      ) : null}
+      {duration !== undefined || message.error ? (
+        <View style={styles.replyFoot}>
+          {message.error ? (
+            <Text style={styles.replyError}>调用失败</Text>
+          ) : null}
+          {duration !== undefined ? (
+            <Text style={styles.replyTime}>
+              用时 {formatElapsed(duration)}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
   );
 }
 
-function UserBlock({ message }: { message: AgentMessage }) {
+function UserTurn({ message }: { message: AgentMessage }) {
   return (
-    <CollapsibleBlock
-      title="你"
-      meta={timeLabel(message.createdAt)}
-      preview={message.content}
-      tone="user">
-      <Text style={styles.userText} selectable>
-        {message.content}
-      </Text>
-    </CollapsibleBlock>
+    <View style={styles.userRow}>
+      <View style={styles.userBubble}>
+        <Text style={styles.userText} selectable>
+          {message.content}
+        </Text>
+      </View>
+    </View>
   );
 }
 
@@ -639,12 +719,13 @@ export function AiTabView() {
   const [draft, setDraft] = useState('');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const scrollRef = useRef<any>(null);
+  const scrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const blurTarget = useRef<ViewInstance>(null);
   const promptText =
     [...agent.messages]
       .reverse()
-      .find((message) => message.debug?.systemPrompt)?.debug?.systemPrompt ??
-    SYSTEM_PROMPT;
+      .find((message) => Boolean(message.debug?.systemPrompt))?.debug
+      ?.systemPrompt ?? SYSTEM_PROMPT;
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', () =>
@@ -660,12 +741,19 @@ export function AiTabView() {
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(
-      () => scrollRef.current?.scrollToEnd({ animated: true }),
-      80
-    );
-    return () => clearTimeout(timer);
-  }, [agent.messages.length, agent.messages[agent.messages.length - 1]?.content, agent.running]);
+    if (scrollTimer.current) return;
+    scrollTimer.current = setTimeout(() => {
+      scrollTimer.current = null;
+      scrollRef.current?.scrollToEnd({ animated: false });
+    }, 80);
+  }, [agent.messages, agent.running]);
+
+  useEffect(
+    () => () => {
+      if (scrollTimer.current) clearTimeout(scrollTimer.current);
+    },
+    []
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -822,35 +910,25 @@ export function AiTabView() {
             ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}>
-            <CollapsibleBlock
+            <TraceCard
               title="系统提示词"
-              meta="角色、规则与工具使用方式"
-              preview={clip(promptText, 120)}
-              tone="system">
+              tone="system"
+              defaultOpen={false}>
               <Text style={styles.code} selectable>
                 {promptText}
               </Text>
-            </CollapsibleBlock>
+            </TraceCard>
 
             {agent.messages.map((message) =>
               message.role === 'user' ? (
-                <UserBlock key={message.id} message={message} />
+                <UserTurn key={message.id} message={message} />
               ) : (
                 <View key={message.id} style={styles.turn}>
-                  {message.debug?.steps.length ? (
-                    <Text style={styles.turnLabel}>
-                      回答 · {message.debug.steps.length} 轮
-                      {` · ${message.debug.steps.reduce(
-                        (sum, step) => sum + step.calls.length,
-                        0
-                      )} 次工具`}
-                    </Text>
-                  ) : null}
                   {message.debug?.steps.map((step) => (
                     <View
                       key={`${message.id}-${step.round}`}
                       style={styles.stepGroup}>
-                      {step.calls.length ? <ThinkingBlock step={step} /> : null}
+                      <ThinkingBlock step={step} />
                       {step.calls.map((call) => (
                         <ToolCallBlock key={call.id} call={call} />
                       ))}
@@ -1033,67 +1111,65 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
   },
   turn: {
-    gap: 8,
-    marginTop: 4,
+    gap: 6,
+    marginTop: 2,
   },
   stepGroup: {
-    gap: 8,
+    gap: 6,
   },
-  turnLabel: {
-    color: colors.faint,
-    fontFamily: fonts.mono,
-    fontSize: 8.5,
-    letterSpacing: 0.4,
-    marginLeft: 2,
-  },
-  block: {
+  traceCard: {
     borderRadius: radius.card,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.line,
     backgroundColor: colors.panel,
     overflow: 'hidden',
   },
-  blockReply: {
-    borderColor: colors.accentLine,
+  traceCardThinking: {
+    backgroundColor: colors.backgroundSoft,
   },
-  blockHead: {
+  traceCardTool: {
+    backgroundColor: colors.panel,
+  },
+  traceHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
     paddingHorizontal: 11,
-    paddingVertical: 9,
+    paddingVertical: 8,
   },
-  blockDot: {
+  traceSpinner: {
+    width: 12,
+    height: 12,
+    transform: [{ scale: 0.65 }],
+  },
+  traceDot: {
     width: 5,
     height: 5,
     borderRadius: 3,
   },
-  blockHeadText: {
+  traceTitle: {
     flex: 1,
-    gap: 1,
-  },
-  blockTitle: {
     color: colors.textSoft,
     fontFamily: fonts.bold,
     fontSize: 11.5,
   },
-  blockMeta: {
+  traceHeadRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  traceRight: {
     color: colors.faint,
     fontFamily: fonts.mono,
-    fontSize: 8.5,
+    fontSize: 9,
   },
-  blockPreview: {
+  traceBody: {
     paddingHorizontal: 11,
-    paddingBottom: 9,
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    lineHeight: 17,
-  },
-  blockBody: {
-    paddingHorizontal: 11,
-    paddingBottom: 11,
-    gap: 7,
+    paddingTop: 8,
+    paddingBottom: 10,
+    gap: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
   },
   codeLabel: {
     color: colors.faint,
@@ -1130,24 +1206,74 @@ const styles = StyleSheet.create({
   thinkingText: {
     color: colors.textSoft,
     fontFamily: fonts.regular,
-    fontSize: 11.5,
+    fontSize: 12,
     lineHeight: 19,
   },
-  replySource: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 8.5,
+  thinkingLine: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.line,
+    marginVertical: 2,
   },
-  userText: {
-    color: colors.textSoft,
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 20,
+  replyCard: {
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.accentLine,
+    backgroundColor: colors.panel,
+    paddingHorizontal: 12,
+    paddingTop: 11,
+    paddingBottom: 9,
+    gap: 4,
   },
-  pendingRow: {
+  replyCardError: {
+    borderColor: colors.error,
+  },
+  replyFoot: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: 8,
+    marginTop: 2,
+  },
+  replyTime: {
+    color: colors.faint,
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+  },
+  replyError: {
+    color: colors.error,
+    fontFamily: fonts.regular,
+    fontSize: 9.5,
+  },
+  cursorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 20,
+  },
+  cursorRowAfterText: {
+    paddingTop: 1,
+  },
+  cursor: {
+    width: 2.5,
+    height: 16,
+    borderRadius: 1,
+    backgroundColor: colors.accent,
+  },
+  userRow: {
+    alignItems: 'flex-end',
+  },
+  userBubble: {
+    maxWidth: '86%',
+    borderRadius: 16,
+    borderBottomRightRadius: 5,
+    backgroundColor: colors.userBubble,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+  },
+  userText: {
+    color: colors.text,
+    fontFamily: fonts.regular,
+    fontSize: 14,
+    lineHeight: 22,
   },
   segmentWrap: {
     gap: 8,

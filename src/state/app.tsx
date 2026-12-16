@@ -215,14 +215,33 @@ const CHAT_MESSAGES_KEY = 'messages:chat';
 const CHAT_HISTORY_KEY = 'chat:history';
 const CHAT_HISTORY_LIMIT = 100;
 
+function compactMessageForStorage(message: AgentMessage): AgentMessage {
+  const debug = message.debug;
+  if (!debug) {
+    return message.pending ? { ...message, pending: false } : message;
+  }
+  return {
+    ...message,
+    pending: false,
+    debug: {
+      ...debug,
+      systemPrompt: '',
+      userMessage: '',
+      userMessageTruncated: false,
+      tools: [],
+      steps: debug.steps.map((step) => ({
+        ...step,
+        messages: [],
+        calls: step.calls.map((call) => ({ ...call })),
+      })),
+    },
+  };
+}
+
 function archiveChatMessages(messages: AgentMessage[]): ChatHistoryEntry | null {
   const cleaned = messages
     .filter((message) => !message.pending && message.content.trim())
-    .map((message) => ({
-      ...message,
-      debug: undefined,
-      pending: false,
-    }));
+    .map((message) => compactMessageForStorage({ ...message, pending: false }));
   if (!cleaned.length) return null;
   const firstUser = cleaned.find((message) => message.role === 'user');
   const titleSource = (firstUser?.content ?? cleaned[0].content)
@@ -2589,13 +2608,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
         mergeMessage(agentRef.current.messages, userMessage),
         assistant
       );
-      // Debug traces stay in memory for the current session; persisting every
-      // prompt/tool result would make each message array write far too large.
-      const persistMessages = (messages: AgentMessage[]) => {
-        void dbSet(
-          chatKey,
-          messages.map((message) => ({ ...message, debug: undefined }))
-        );
+      // Streaming mutates the assistant message many times per second. Keep
+      // React updates live but coalesce SQLite writes, and flush on finish.
+      let persistTimer: ReturnType<typeof setTimeout> | null = null;
+      let pendingMessages: AgentMessage[] | null = null;
+      const writeMessages = (messages: AgentMessage[]) => {
+        void dbSet(chatKey, messages.map(compactMessageForStorage));
+      };
+      const persistMessages = (
+        messages: AgentMessage[],
+        immediate = false
+      ) => {
+        pendingMessages = messages;
+        if (immediate) {
+          if (persistTimer) {
+            clearTimeout(persistTimer);
+            persistTimer = null;
+          }
+          const next = pendingMessages;
+          pendingMessages = null;
+          if (next) writeMessages(next);
+          return;
+        }
+        if (persistTimer) return;
+        persistTimer = setTimeout(() => {
+          persistTimer = null;
+          const next = pendingMessages;
+          pendingMessages = null;
+          if (next) writeMessages(next);
+        }, 900);
       };
       // Show the question and the pending reply before loading a book detail
       // or calling the model. The general chat never waits for a book.
@@ -2606,7 +2647,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         bookTitle: agentRef.current.bookTitle,
         messages: baseMessages,
       });
-      persistMessages(baseMessages);
+      persistMessages(baseMessages, true);
 
       let detail: BookDetail | undefined;
       if (bookId) {
@@ -2622,7 +2663,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           };
           setAgent((previous) => {
             const messages = mergeMessage(previous.messages, failed);
-            persistMessages(messages);
+            persistMessages(messages, true);
             return { ...previous, running: false, phase: 'error', messages };
           });
           return;
@@ -2665,7 +2706,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
         setAgent((previous) => {
           const messages = mergeMessage(previous.messages, final);
-          persistMessages(messages);
+          persistMessages(messages, true);
           return { ...previous, running: false, phase: 'done', messages };
         });
       } catch (error) {
@@ -2677,7 +2718,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
         setAgent((previous) => {
           const messages = mergeMessage(previous.messages, failed);
-          persistMessages(messages);
+          persistMessages(messages, true);
           return { ...previous, running: false, phase: 'error', messages };
         });
       }
@@ -2739,7 +2780,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const messages = target.messages.slice(-80).map((message) => ({
         ...message,
         pending: false,
-        debug: undefined,
       }));
       await dbSet(CHAT_MESSAGES_KEY, messages);
       agentBookIdRef.current = undefined;

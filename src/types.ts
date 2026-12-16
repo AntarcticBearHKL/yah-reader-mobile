@@ -263,7 +263,7 @@ export interface AgentDebugCall {
   result?: string;
   resultChars?: number;
   resultTruncated?: boolean;
-  status: 'done' | 'error';
+  status: 'running' | 'done' | 'error';
   durationMs?: number;
   error?: string;
 }
@@ -271,6 +271,7 @@ export interface AgentDebugCall {
 export interface AgentDebugStep {
   round: number;
   messages: AgentDebugMessage[];
+  reasoning?: string;
   response?: string;
   responseTruncated?: boolean;
   calls: AgentDebugCall[];
@@ -316,6 +317,7 @@ export interface AgentMessage {
   pending?: boolean;
   error?: boolean;
   debug?: AgentDebug;
+  durationMs?: number;
 }
 
 export interface ChatHistoryEntry {

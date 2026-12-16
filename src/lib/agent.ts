@@ -1654,180 +1654,253 @@ export class AgentRunner {
     let lastUsage: unknown;
     let answered = false;
 
-    for (let step = 0; ; step += 1) {
-      const stepDebug: AgentDebugStep = {
-        round: step + 1,
-        messages: messages.slice(logged).map((message) => this.debugMessage(message)),
-        calls: [],
-      };
-      logged = messages.length;
-      debug.steps.push(stepDebug);
-      onPhase('thinking');
-      const started = Date.now();
-      let result: LlmResult;
-      try {
-        result = await chat(settings.llm, apiKey, messages, tools, {
-          unlimitedOutput: true,
-        });
-      } catch (error) {
-        stepDebug.durationMs = Date.now() - started;
-        stepDebug.error = capForDebug(errorMessage(error), ERROR_LIMIT).text;
-        debug.error = stepDebug.error;
-        debug.finishedAt = Date.now();
-        assistant.debug = debug;
-        onUpdate({ ...assistant });
-        throw error;
+    let emitTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastEmitAt = 0;
+    const clearEmitTimer = () => {
+      if (emitTimer) {
+        clearTimeout(emitTimer);
+        emitTimer = null;
       }
-      stepDebug.durationMs = Date.now() - started;
-      const response = capForDebug(result.content, RESPONSE_LIMIT);
-      stepDebug.response = response.text;
-      stepDebug.responseTruncated = response.truncated;
-      stepDebug.usage = result.usage;
-      lastUsage = result.usage;
-      await options.onUsage?.(result.usage);
-      content = result.content.trim();
-      if (!result.toolCalls.length) {
-        answered = Boolean(content);
-        assistant.debug = debug;
+    };
+    const push = (immediate = true) => {
+      assistant.debug = debug;
+      assistant.tools = [...calls];
+      if (immediate) {
+        clearEmitTimer();
+        lastEmitAt = Date.now();
         onUpdate({ ...assistant });
-        break;
+        return;
       }
+      const wait = 50 - (Date.now() - lastEmitAt);
+      if (wait <= 0) {
+        lastEmitAt = Date.now();
+        onUpdate({ ...assistant });
+      } else if (!emitTimer) {
+        emitTimer = setTimeout(() => {
+          emitTimer = null;
+          lastEmitAt = Date.now();
+          onUpdate({ ...assistant });
+        }, wait);
+      }
+    };
 
-      messages.push({
-        role: 'assistant',
-        content: result.content,
-        tool_calls: result.toolCalls,
-      });
-
-      for (const call of result.toolCalls) {
-        const name = call.function.name;
-        const label = this.toolLabel(name);
-        let args: Record<string, unknown> = {};
-        try {
-          args = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
-        } catch {
-          args = {};
-        }
-        const argument = capForDebug(call.function.arguments ?? '', ARGUMENT_LIMIT);
-        const debugCall: AgentDebugCall = {
-          id: call.id,
-          name,
-          label,
-          arguments: argument.text,
-          argumentsTruncated: argument.truncated,
-          status: 'done',
+    try {
+      for (let step = 0; ; step += 1) {
+        const stepDebug: AgentDebugStep = {
+          round: step + 1,
+          messages: messages.slice(logged).map((message) => this.debugMessage(message)),
+          calls: [],
         };
-        stepDebug.calls.push(debugCall);
-
-        const entry: AgentToolCall = { name, label, status: 'running' };
-        calls.push(entry);
-        assistant.tools = [...calls];
-        assistant.debug = debug;
-        onUpdate({ ...assistant });
-        onPhase('tools');
-
-        const toolStarted = Date.now();
-        let output: unknown;
+        logged = messages.length;
+        debug.steps.push(stepDebug);
+        onPhase('thinking');
+        const started = Date.now();
+        let roundContent = '';
+        let roundReasoning = '';
+        let result: LlmResult;
         try {
-          output = await this.executeTool(
-            name,
-            args,
-            bookId,
-            detail,
-            shelf,
-            shelfGroups ?? []
-          );
-          entry.status = 'done';
-          entry.durationMs = Date.now() - toolStarted;
-          const serialized = JSON.stringify(output) ?? '';
-          const limit =
-            name === 'read_chapter_segments' ||
-            name === 'get_book_digest' ||
-            name === 'export_notes'
-              ? 24_000
-              : RESULT_LIMIT;
-          const result = capForDebug(serialized, limit);
-          debugCall.result = result.text;
-          debugCall.resultChars = serialized.length;
-          debugCall.resultTruncated = result.truncated;
-          debugCall.status = 'done';
-        } catch (error) {
-          const message = errorMessage(error);
-          entry.status = 'error';
-          entry.detail = message;
-          entry.durationMs = Date.now() - toolStarted;
-          output = { error: message };
-          const serialized = JSON.stringify(output) ?? '';
-          const result = capForDebug(serialized, RESULT_LIMIT);
-          debugCall.result = result.text;
-          debugCall.resultChars = serialized.length;
-          debugCall.resultTruncated = result.truncated;
-          debugCall.status = 'error';
-          debugCall.error = message;
-        }
-        debugCall.durationMs = entry.durationMs;
-        assistant.tools = [...calls];
-        assistant.debug = debug;
-        onUpdate({ ...assistant });
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          content: JSON.stringify(output).slice(0, 28_000),
-        });
-      }
-    }
-
-    if (!answered) {
-      onPhase('writing');
-      const finalStep: AgentDebugStep = {
-        round: debug.steps.length + 1,
-        messages: [],
-        calls: [],
-      };
-      debug.steps.push(finalStep);
-      const started = Date.now();
-      try {
-        const result = await chat(
-          settings.llm,
-          apiKey,
-          [
-            ...messages,
-            {
-              role: 'user',
-              content:
-                '请只根据上面的资料和工具结果，直接给出对读者当前问题的最终回答，不要再调用工具。',
+          result = await chat(settings.llm, apiKey, messages, tools, {
+            unlimitedOutput: true,
+            onDelta: (delta) => {
+              if (delta.reasoning) {
+                roundReasoning += delta.reasoning;
+                stepDebug.reasoning = roundReasoning;
+              }
+              if (delta.content) {
+                roundContent += delta.content;
+                stepDebug.response = roundContent;
+                assistant.content = roundContent;
+              }
+              push(false);
             },
-          ],
-          [],
-          { reasoningEffort: 'none', unlimitedOutput: true }
-        );
-        finalStep.durationMs = Date.now() - started;
+          });
+        } catch (error) {
+          stepDebug.durationMs = Date.now() - started;
+          if (roundReasoning) stepDebug.reasoning = roundReasoning;
+          stepDebug.error = capForDebug(errorMessage(error), ERROR_LIMIT).text;
+          debug.error = stepDebug.error;
+          debug.finishedAt = Date.now();
+          assistant.debug = debug;
+          onUpdate({ ...assistant });
+          throw error;
+        }
+        stepDebug.durationMs = Date.now() - started;
+        if (roundReasoning && !result.reasoning) stepDebug.reasoning = roundReasoning;
+        if (result.reasoning) stepDebug.reasoning = result.reasoning;
         const response = capForDebug(result.content, RESPONSE_LIMIT);
-        finalStep.response = response.text;
-        finalStep.responseTruncated = response.truncated;
-        finalStep.usage = result.usage;
+        stepDebug.response = response.text;
+        stepDebug.responseTruncated = response.truncated;
+        stepDebug.usage = result.usage;
         lastUsage = result.usage;
         await options.onUsage?.(result.usage);
         content = result.content.trim();
-      } catch (error) {
-        finalStep.durationMs = Date.now() - started;
-        finalStep.error = capForDebug(errorMessage(error), ERROR_LIMIT).text;
-        throw error;
-      }
-    }
+        if (!result.toolCalls.length) {
+          answered = Boolean(content);
+          assistant.content = result.content;
+          push(true);
+          break;
+        }
 
-    if (!content.trim()) {
-      throw new Error('模型返回了空回复');
+        assistant.content = '';
+        messages.push({
+          role: 'assistant',
+          content: result.content,
+          tool_calls: result.toolCalls,
+        });
+
+        for (const call of result.toolCalls) {
+          const name = call.function.name;
+          const label = this.toolLabel(name);
+          let args: Record<string, unknown> = {};
+          try {
+            args = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+          } catch {
+            args = {};
+          }
+          const argument = capForDebug(call.function.arguments ?? '', ARGUMENT_LIMIT);
+          const debugCall: AgentDebugCall = {
+            id: call.id,
+            name,
+            label,
+            arguments: argument.text,
+            argumentsTruncated: argument.truncated,
+            status: 'running',
+          };
+          stepDebug.calls.push(debugCall);
+
+          const entry: AgentToolCall = { name, label, status: 'running' };
+          calls.push(entry);
+          push(true);
+          onPhase('tools');
+
+          const toolStarted = Date.now();
+          let output: unknown;
+          try {
+            output = await this.executeTool(
+              name,
+              args,
+              bookId,
+              detail,
+              shelf,
+              shelfGroups ?? []
+            );
+            entry.status = 'done';
+            entry.durationMs = Date.now() - toolStarted;
+            const serialized = JSON.stringify(output) ?? '';
+            const limit =
+              name === 'read_chapter_segments' ||
+              name === 'get_book_digest' ||
+              name === 'export_notes'
+                ? 24_000
+                : RESULT_LIMIT;
+            const result = capForDebug(serialized, limit);
+            debugCall.result = result.text;
+            debugCall.resultChars = serialized.length;
+            debugCall.resultTruncated = result.truncated;
+            debugCall.status = 'done';
+          } catch (error) {
+            const message = errorMessage(error);
+            entry.status = 'error';
+            entry.detail = message;
+            entry.durationMs = Date.now() - toolStarted;
+            output = { error: message };
+            const serialized = JSON.stringify(output) ?? '';
+            const result = capForDebug(serialized, RESULT_LIMIT);
+            debugCall.result = result.text;
+            debugCall.resultChars = serialized.length;
+            debugCall.resultTruncated = result.truncated;
+            debugCall.status = 'error';
+            debugCall.error = message;
+          }
+          debugCall.durationMs = entry.durationMs;
+          push(true);
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: JSON.stringify(output).slice(0, 28_000),
+          });
+        }
+      }
+
+      if (!answered) {
+        onPhase('writing');
+        const finalStep: AgentDebugStep = {
+          round: debug.steps.length + 1,
+          messages: [],
+          calls: [],
+        };
+        debug.steps.push(finalStep);
+        assistant.content = '';
+        push(true);
+        const started = Date.now();
+        let finalContent = '';
+        try {
+          const result = await chat(
+            settings.llm,
+            apiKey,
+            [
+              ...messages,
+              {
+                role: 'user',
+                content:
+                  '请只根据上面的资料和工具结果，直接给出对读者当前问题的最终回答，不要再调用工具。',
+              },
+            ],
+            [],
+            {
+              reasoningEffort: 'none',
+              unlimitedOutput: true,
+              onDelta: (delta) => {
+                if (delta.reasoning) {
+                  finalStep.reasoning = (finalStep.reasoning ?? '') + delta.reasoning;
+                }
+                if (delta.content) {
+                  finalContent += delta.content;
+                  finalStep.response = finalContent;
+                  assistant.content = finalContent;
+                }
+                push(false);
+              },
+            }
+          );
+          finalStep.durationMs = Date.now() - started;
+          if (!finalStep.reasoning && result.reasoning) {
+            finalStep.reasoning = result.reasoning;
+          }
+          const response = capForDebug(result.content, RESPONSE_LIMIT);
+          finalStep.response = response.text;
+          finalStep.responseTruncated = response.truncated;
+          finalStep.usage = result.usage;
+          lastUsage = result.usage;
+          await options.onUsage?.(result.usage);
+          content = result.content.trim();
+        } catch (error) {
+          finalStep.durationMs = Date.now() - started;
+          finalStep.error = capForDebug(errorMessage(error), ERROR_LIMIT).text;
+          debug.error = finalStep.error;
+          debug.finishedAt = Date.now();
+          assistant.debug = debug;
+          onUpdate({ ...assistant });
+          throw error;
+        }
+      }
+
+      if (!content.trim()) {
+        throw new Error('模型返回了空回复');
+      }
+      debug.finishedAt = Date.now();
+      debug.usage = lastUsage;
+      assistant.content = content.trim();
+      assistant.source = 'llm';
+      assistant.pending = false;
+      assistant.tools = [...calls];
+      assistant.debug = debug;
+      assistant.durationMs = Math.max(0, debug.finishedAt - debug.startedAt);
+      push(true);
+      return assistant;
+    } finally {
+      clearEmitTimer();
     }
-    assistant.content = content.trim();
-    assistant.source = 'llm';
-    assistant.pending = false;
-    assistant.tools = [...calls];
-    assistant.debug = debug;
-    debug.finishedAt = Date.now();
-    debug.usage = lastUsage;
-    onUpdate({ ...assistant });
-    return assistant;
   }
 
   async run(options: AgentRunOptions): Promise<AgentMessage> {
@@ -1863,6 +1936,7 @@ export class AgentRunner {
           pending: false,
           error: true,
           debug,
+          durationMs: Math.max(0, (debug.finishedAt ?? Date.now()) - debug.startedAt),
         };
         onUpdate(failed);
         onPhase('error');
@@ -1879,6 +1953,7 @@ export class AgentRunner {
       pending: false,
       error: true,
       debug,
+      durationMs: Math.max(0, (debug.finishedAt ?? Date.now()) - debug.startedAt),
     };
     onUpdate(missing);
     onPhase('error');
