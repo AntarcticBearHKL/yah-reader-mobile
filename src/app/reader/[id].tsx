@@ -1338,7 +1338,7 @@ export default function ReaderScreen() {
           pointerEvents="none"
           style={[
             styles.preloadLayer,
-            { bottom: Math.max(insets.bottom + 8, 28) + 102 },
+            { bottom: Math.max(insets.bottom + 12, 24) },
           ]}>
           <View
             style={[
@@ -1363,49 +1363,98 @@ export default function ReaderScreen() {
       {dockHidden ? null : (
         <View
           pointerEvents="box-none"
-          style={[styles.dockLayer, { paddingBottom: Math.max(insets.bottom + 8, 28) }]}>
-          <View
-            style={[
-              styles.dock,
+          style={[
+            styles.sideActions,
+            { bottom: Math.max(insets.bottom + 16, 24) },
+          ]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="上一章"
+            onPress={atTop && index > 0 ? goPrevious : undefined}
+            disabled={!(atTop && index > 0)}
+            style={({ pressed }) => [
+              styles.sideButton,
               { backgroundColor: palette.paper, borderColor: palette.line },
+              atTop && index > 0 ? styles.sideButtonActive : null,
+              pressed ? styles.pressed : null,
             ]}>
-            <IconButton
-              icon={ChevronLeft}
-              onPress={atTop && index > 0 ? goPrevious : undefined}
-              color={atTop && index > 0 ? colors.accent : palette.faint}
-              size={23}
-              style={[
-                styles.dockButton,
-                atTop && index > 0 ? styles.dockButtonActive : null,
-              ]}
-            />
-            <IconButton
-              icon={List}
-              onPress={() => setTocOpen(true)}
-              color={palette.text}
+            <ChevronLeft
               size={21}
-              style={styles.dockButton}
+              color={atTop && index > 0 ? colors.accentDeep : palette.faint}
+              strokeWidth={1.9}
             />
-            <IconButton
-              icon={Type}
-              onPress={() => setSettingsOpen(true)}
-              color={palette.text}
-              size={21}
-              style={styles.dockButton}
-            />
-            <IconButton
-              icon={ChevronRight}
-              onPress={atBottom && index < chapters.length - 1 ? goNext : undefined}
-              color={atBottom && index < chapters.length - 1 ? colors.accent : palette.faint}
-              size={23}
+            <Text
               style={[
-                styles.dockButton,
+                styles.sideLabel,
+                {
+                  color:
+                    atTop && index > 0 ? colors.accentDeep : palette.faint,
+                },
+              ]}>
+              上一章
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="目录"
+            onPress={() => setTocOpen(true)}
+            style={({ pressed }) => [
+              styles.sideButton,
+              { backgroundColor: palette.paper, borderColor: palette.line },
+              pressed ? styles.pressed : null,
+            ]}>
+            <List size={20} color={palette.text} strokeWidth={1.8} />
+            <Text style={[styles.sideLabel, { color: palette.soft }]}>目录</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="排版设置"
+            onPress={() => setSettingsOpen(true)}
+            style={({ pressed }) => [
+              styles.sideButton,
+              { backgroundColor: palette.paper, borderColor: palette.line },
+              pressed ? styles.pressed : null,
+            ]}>
+            <Type size={20} color={palette.text} strokeWidth={1.8} />
+            <Text style={[styles.sideLabel, { color: palette.soft }]}>排版</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="下一章"
+            onPress={
+              atBottom && index < chapters.length - 1 ? goNext : undefined
+            }
+            disabled={!(atBottom && index < chapters.length - 1)}
+            style={({ pressed }) => [
+              styles.sideButton,
+              { backgroundColor: palette.paper, borderColor: palette.line },
+              atBottom && index < chapters.length - 1
+                ? styles.sideButtonActive
+                : null,
+              pressed ? styles.pressed : null,
+            ]}>
+            <ChevronRight
+              size={21}
+              color={
                 atBottom && index < chapters.length - 1
-                  ? styles.dockButtonActive
-                  : null,
-              ]}
+                  ? colors.accentDeep
+                  : palette.faint
+              }
+              strokeWidth={1.9}
             />
-          </View>
+            <Text
+              style={[
+                styles.sideLabel,
+                {
+                  color:
+                    atBottom && index < chapters.length - 1
+                      ? colors.accentDeep
+                      : palette.faint,
+                },
+              ]}>
+              下一章
+            </Text>
+          </Pressable>
         </View>
       )}
 
@@ -1592,38 +1641,33 @@ const styles = StyleSheet.create({
     height: 2,
     borderRadius: 1,
   },
-  dockLayer: {
+  sideActions: {
     position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    alignItems: 'center',
-    paddingHorizontal: 16,
+    right: 12,
+    gap: 12,
     zIndex: 20,
   },
-  dock: {
-    width: '100%',
-    maxWidth: 520,
-    flexDirection: 'row',
+  sideButton: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
     alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingHorizontal: 10,
-    paddingVertical: 12,
-    borderRadius: 6,
+    justifyContent: 'center',
+    gap: 1,
     borderWidth: StyleSheet.hairlineWidth,
     shadowColor: '#2b211a',
     shadowOpacity: 0.18,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 10,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
   },
-  dockButton: {
-    width: 60,
-    height: 60,
-    borderRadius: 10,
-  },
-  dockButtonActive: {
+  sideButtonActive: {
     backgroundColor: colors.selected,
+  },
+  sideLabel: {
+    fontFamily: fonts.regular,
+    fontSize: 9.5,
+    lineHeight: 12,
   },
   preloadLayer: {
     position: 'absolute',
