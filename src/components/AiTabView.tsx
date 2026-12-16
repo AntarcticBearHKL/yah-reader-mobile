@@ -100,7 +100,7 @@ function TraceCard({
   title,
   right,
   tone = 'neutral',
-  defaultOpen = true,
+  defaultOpen = false,
   running = false,
   children,
 }: {
@@ -720,6 +720,7 @@ export function AiTabView() {
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const scrollRef = useRef<any>(null);
   const scrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastScrolledUserMessageRef = useRef<string | null>(null);
   const blurTarget = useRef<ViewInstance>(null);
   const promptText =
     [...agent.messages]
@@ -741,12 +742,24 @@ export function AiTabView() {
   }, []);
 
   useEffect(() => {
-    if (scrollTimer.current) return;
+    // Only bring the newest user question into view. Streaming assistant text,
+    // tool updates and status changes never move the viewport, so the reader
+    // can stay wherever they are while the output arrives.
+    const lastUser = [...agent.messages]
+      .reverse()
+      .find((message) => message.role === 'user');
+    if (!lastUser) {
+      lastScrolledUserMessageRef.current = null;
+      return;
+    }
+    if (lastScrolledUserMessageRef.current === lastUser.id) return;
+    lastScrolledUserMessageRef.current = lastUser.id;
+    if (scrollTimer.current) clearTimeout(scrollTimer.current);
     scrollTimer.current = setTimeout(() => {
       scrollTimer.current = null;
       scrollRef.current?.scrollToEnd({ animated: false });
     }, 80);
-  }, [agent.messages, agent.running]);
+  }, [agent.messages]);
 
   useEffect(
     () => () => {

@@ -39,7 +39,7 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 7. 如果读者问“我读到哪了”但没有指定书，先按最近阅读挑一本并说明是哪本，再给进度、当前章节、剩余章节和一个具体的下一步。
 8. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
 9. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
-10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；资料足够后直接给出最终回答。
+10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；互不依赖的工具调用可以放在同一轮同时发起（应用会并发执行），资料足够后直接给出最终回答。
 11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
 13. 书架写操作（建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 create_shelf_group / move_books_to_group / delete_shelf_group / remove_shelf_books。先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多移或删除 40 本。删除书用 remove_shelf_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录；导入书的上传源文件可能仍由微信读书服务端保留。不要让读者手动删除。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 remove_shelf_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”。
@@ -1783,7 +1783,7 @@ export class AgentRunner {
           tool_calls: result.toolCalls,
         });
 
-        for (const call of result.toolCalls) {
+        const runs = result.toolCalls.map((call) => {
           const name = call.function.name;
           const label = this.toolLabel(name);
           let args: Record<string, unknown> = {};
@@ -1805,62 +1805,72 @@ export class AgentRunner {
 
           const entry: AgentToolCall = { name, label, status: 'running' };
           calls.push(entry);
+          return { call, name, label, args, debugCall, entry };
+        });
+        if (runs.length) {
           push(true);
           onPhase('tools');
-
-          const toolStarted = Date.now();
-          let output: unknown;
-          try {
-            output = await this.executeTool(
-              name,
-              args,
-              bookId,
-              detail,
-              shelf,
-              shelfGroups ?? []
-            );
-            entry.status = 'done';
-            entry.durationMs = Date.now() - toolStarted;
-            const serialized = JSON.stringify(output) ?? '';
-            const limit =
-              name === 'read_chapter_segments' ||
-              name === 'get_book_digest' ||
-              name === 'export_notes'
-                ? 24_000
-                : RESULT_LIMIT;
-            const result = capForDebug(serialized, limit);
-            debugCall.result = result.text;
-            debugCall.resultChars = serialized.length;
-            debugCall.resultTruncated = result.truncated;
-            debugCall.status = 'done';
-          } catch (error) {
-            const message = errorMessage(error);
-            entry.status = 'error';
-            entry.detail = message;
-            entry.durationMs = Date.now() - toolStarted;
-            output = { error: message };
-            const serialized = JSON.stringify(output) ?? '';
-            const result = capForDebug(serialized, RESULT_LIMIT);
-            debugCall.result = result.text;
-            debugCall.resultChars = serialized.length;
-            debugCall.resultTruncated = result.truncated;
-            debugCall.status = 'error';
-            debugCall.error = message;
-          }
-          debugCall.durationMs = entry.durationMs;
-          push(true);
+        }
+        const outputs = await Promise.all(
+          runs.map(async (run) => {
+            const { call, name, args, debugCall, entry } = run;
+            const toolStarted = Date.now();
+            let output: unknown;
+            try {
+              output = await this.executeTool(
+                name,
+                args,
+                bookId,
+                detail,
+                shelf,
+                shelfGroups ?? []
+              );
+              entry.status = 'done';
+              entry.durationMs = Date.now() - toolStarted;
+              const serialized = JSON.stringify(output) ?? '';
+              const limit =
+                name === 'read_chapter_segments' ||
+                name === 'get_book_digest' ||
+                name === 'export_notes'
+                  ? 24_000
+                  : RESULT_LIMIT;
+              const result = capForDebug(serialized, limit);
+              debugCall.result = result.text;
+              debugCall.resultChars = serialized.length;
+              debugCall.resultTruncated = result.truncated;
+              debugCall.status = 'done';
+            } catch (error) {
+              const message = errorMessage(error);
+              entry.status = 'error';
+              entry.detail = message;
+              entry.durationMs = Date.now() - toolStarted;
+              output = { error: message };
+              const serialized = JSON.stringify(output) ?? '';
+              const result = capForDebug(serialized, RESULT_LIMIT);
+              debugCall.result = result.text;
+              debugCall.resultChars = serialized.length;
+              debugCall.resultTruncated = result.truncated;
+              debugCall.status = 'error';
+              debugCall.error = message;
+            }
+            debugCall.durationMs = entry.durationMs;
+            push(true);
+            return { call, output };
+          })
+        );
+        for (const item of outputs) {
           messages.push({
             role: 'tool',
-            tool_call_id: call.id,
-            content: JSON.stringify(output).slice(0, 28_000),
+            tool_call_id: item.call.id,
+            content: JSON.stringify(item.output).slice(0, 28_000),
           });
-          if (this.shelfChanged) {
-            this.shelfChanged = false;
-            try {
-              await options.onShelfChanged?.();
-            } catch {
-              // The next manual refresh can recover.
-            }
+        }
+        if (this.shelfChanged) {
+          this.shelfChanged = false;
+          try {
+            await options.onShelfChanged?.();
+          } catch {
+            // The next manual refresh can recover.
           }
         }
       }

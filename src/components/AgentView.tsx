@@ -41,17 +41,25 @@ export function AgentView() {
   const [debugId, setDebugId] = useState<string | null>(null);
   const [chatSpent, setChatSpent] = useState(0);
   const scrollRef = useRef<any>(null);
+  const lastScrolledUserRef = useRef<string | null>(null);
   const insets = useSafeAreaInsets();
 
   useEffect(() => {
-    const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 80);
+    const lastUser = [...agent.messages]
+      .reverse()
+      .find((message) => message.role === 'user');
+    if (!lastUser) {
+      lastScrolledUserRef.current = null;
+      return;
+    }
+    if (lastScrolledUserRef.current === lastUser.id) return;
+    lastScrolledUserRef.current = lastUser.id;
+    const timer = setTimeout(
+      () => scrollRef.current?.scrollToEnd({ animated: false }),
+      80
+    );
     return () => clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
-    const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
-    return () => clearTimeout(timer);
-  }, [agent.messages.length, agent.messages[agent.messages.length - 1]?.content, agent.running]);
+  }, [agent.messages]);
 
   useEffect(
     () => () => {
@@ -217,10 +225,7 @@ export function AgentView() {
             style={styles.scroll}
             contentContainerStyle={styles.messages}
             keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            onContentSizeChange={() =>
-              scrollRef.current?.scrollToEnd({ animated: false })
-            }>
+            showsVerticalScrollIndicator={false}>
             {!agent.messages.length ? (
               <View style={styles.markWrap}>
                 <Text style={styles.mark}>WeRead</Text>

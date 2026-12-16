@@ -452,6 +452,7 @@ export async function chat(
   if (tools.length > 0) {
     body.tools = tools;
     body.tool_choice = 'auto';
+    body.parallel_tool_calls = true;
   }
   if (options.reasoningEffort) {
     body.reasoning_effort = options.reasoningEffort;
@@ -461,6 +462,7 @@ export async function chat(
   let networkFailures = 0;
   let retries = 0;
   let retryWithoutReasoning = Boolean(body.reasoning_effort);
+  let retryWithoutParallelToolCalls = Boolean(body.parallel_tool_calls);
   let retryWithoutStreamOptions = Boolean(body.stream_options);
   let retryPlainStream = streaming;
 
@@ -511,6 +513,15 @@ export async function chat(
         ) {
           retryWithoutReasoning = false;
           delete body.reasoning_effort;
+          continue;
+        }
+        if (
+          retryWithoutParallelToolCalls &&
+          (response.status === 400 || response.status === 422) &&
+          /parallel_tool_calls/i.test(failureText)
+        ) {
+          retryWithoutParallelToolCalls = false;
+          delete body.parallel_tool_calls;
           continue;
         }
         if (
