@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -18,7 +18,42 @@ import { colors, fonts, spacing } from '@/lib/theme';
 import { useApp } from '@/state/app';
 import type { Book } from '@/types';
 
-const PAGE_SIZE = 15;
+const PAGE_SIZE = 12;
+
+const GroupBookRow = memo(function GroupBookRow({
+  book,
+  onOpen,
+}: {
+  book: Book;
+  onOpen: (book: Book) => void;
+}) {
+  return (
+    <View style={styles.row}>
+      <Pressable
+        onPress={() => onOpen(book)}
+        style={({ pressed }) => [
+          styles.rowTap,
+          pressed ? styles.pressed : null,
+        ]}>
+        <Cover book={book} size="sm" />
+        <View style={styles.rowMain}>
+          <Text style={styles.title} numberOfLines={2}>
+            {book.title}
+          </Text>
+          <Text style={styles.meta} numberOfLines={1}>
+            {book.author}
+            {book.progress !== undefined ? ` · ${book.progress}%` : ''}
+          </Text>
+        </View>
+      </Pressable>
+      <BookListAction book={book} />
+    </View>
+  );
+});
+
+function groupBookKey(item: Book): string {
+  return item.bookId;
+}
 
 export default function ShelfGroupScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -36,43 +71,38 @@ export default function ShelfGroupScreen() {
     setVisibleCount(PAGE_SIZE);
   }, [archiveId]);
 
-  const data = books.slice(0, visibleCount);
+  const data = useMemo(
+    () => books.slice(0, visibleCount),
+    [books, visibleCount]
+  );
   const hasMore = data.length < books.length;
 
-  const openBook = (book: Book) => {
-    void loadBook(book.bookId);
-    router.push({ pathname: '/book/[id]', params: { id: book.bookId } });
-  };
+  const openBook = useCallback(
+    (book: Book) => {
+      void loadBook(book.bookId);
+      router.push({ pathname: '/book/[id]', params: { id: book.bookId } });
+    },
+    [loadBook, router]
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: Book }) => (
+      <GroupBookRow book={item} onOpen={openBook} />
+    ),
+    [openBook]
+  );
+
+  const loadMore = useCallback(() => {
+    if (!hasMore) return;
+    setVisibleCount((value) => Math.min(books.length, value + PAGE_SIZE));
+  }, [books.length, hasMore]);
 
   return (
     <View style={styles.page}>
       <FlatList
         data={data}
-        keyExtractor={(item) => item.bookId}
-        renderItem={({ item }) => {
-          return (
-            <View style={styles.row}>
-              <Pressable
-                onPress={() => openBook(item)}
-                style={({ pressed }) => [
-                  styles.rowTap,
-                  pressed ? styles.pressed : null,
-                ]}>
-                <Cover book={item} size="sm" />
-                <View style={styles.rowMain}>
-                  <Text style={styles.title} numberOfLines={2}>
-                    {item.title}
-                  </Text>
-                  <Text style={styles.meta} numberOfLines={1}>
-                    {item.author}
-                    {item.progress !== undefined ? ` · ${item.progress}%` : ''}
-                  </Text>
-                </View>
-              </Pressable>
-              <BookListAction book={item} />
-            </View>
-          );
-        }}
+        keyExtractor={groupBookKey}
+        renderItem={renderItem}
         ListEmptyComponent={<EmptyMark />}
         ListFooterComponent={
           hasMore ? (
@@ -84,12 +114,7 @@ export default function ShelfGroupScreen() {
             <Text style={styles.footerText}>共 {books.length} 本</Text>
           ) : undefined
         }
-        onEndReached={() => {
-          if (!hasMore) return;
-          setVisibleCount((value) =>
-            Math.min(books.length, value + PAGE_SIZE)
-          );
-        }}
+        onEndReached={loadMore}
         onEndReachedThreshold={0.4}
         contentContainerStyle={[
           styles.list,
@@ -100,9 +125,11 @@ export default function ShelfGroupScreen() {
           },
         ]}
         showsVerticalScrollIndicator={false}
-        initialNumToRender={16}
-        maxToRenderPerBatch={15}
-        windowSize={9}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={40}
+        windowSize={5}
+        removeClippedSubviews
       />
     </View>
   );
