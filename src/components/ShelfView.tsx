@@ -1,7 +1,7 @@
 import { BlurTargetView } from 'expo-blur';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
-  Bot,
+  BrainCircuit,
   ChevronRight,
   RefreshCw,
   Search,
@@ -337,7 +337,11 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               styles.sideButton,
               pressed ? styles.pressed : null,
             ]}>
-            <Bot size={22} color={colors.accentDeep} strokeWidth={1.8} />
+            <BrainCircuit
+              size={22}
+              color={colors.accentDeep}
+              strokeWidth={1.7}
+            />
             <Text style={styles.sideLabel}>AI</Text>
           </Pressable>
           <Pressable
