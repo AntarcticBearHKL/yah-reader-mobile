@@ -701,7 +701,7 @@ export function AiTabView() {
           styles.sideButton,
           pressed ? styles.pressed : null,
         ]}>
-        <Wrench size={18} color={colors.accentDeep} strokeWidth={1.8} />
+        <Wrench size={21} color={colors.accentDeep} strokeWidth={1.8} />
         <Text style={styles.sideLabel}>工具</Text>
       </Pressable>
       <Pressable
@@ -714,7 +714,7 @@ export function AiTabView() {
           pressed ? styles.pressed : null,
           agent.running ? styles.sideDisabled : null,
         ]}>
-        <Plus size={20} color={colors.accentDeep} strokeWidth={2} />
+        <Plus size={23} color={colors.accentDeep} strokeWidth={2} />
         <Text style={styles.sideLabel}>新对话</Text>
       </Pressable>
       <Pressable
@@ -725,7 +725,7 @@ export function AiTabView() {
           styles.sideButton,
           pressed ? styles.pressed : null,
         ]}>
-        <History size={18} color={colors.accentDeep} strokeWidth={1.9} />
+        <History size={21} color={colors.accentDeep} strokeWidth={1.9} />
         <Text style={styles.sideLabel}>历史</Text>
       </Pressable>
     </View>
@@ -817,7 +817,7 @@ export function AiTabView() {
               styles.messages,
               {
                 paddingTop: insets.top + 16,
-                paddingBottom: 220,
+                paddingBottom: 248,
               },
             ]}
             keyboardShouldPersistTaps="handled"
@@ -980,16 +980,16 @@ const styles = StyleSheet.create({
   sideActions: {
     position: 'absolute',
     right: 12,
-    gap: 10,
+    gap: 12,
     zIndex: 30,
   },
   sideButton: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 0,
+    gap: 1,
     backgroundColor: colors.panel,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.lineStrong,
@@ -997,8 +997,8 @@ const styles = StyleSheet.create({
   sideLabel: {
     color: colors.dim,
     fontFamily: fonts.regular,
-    fontSize: 8.5,
-    lineHeight: 10,
+    fontSize: 9.5,
+    lineHeight: 12,
   },
   sideDisabled: {
     opacity: 0.35,
