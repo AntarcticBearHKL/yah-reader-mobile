@@ -9,12 +9,11 @@ import {
   Sparkles,
   X,
 } from 'lucide-react-native';
-import { useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -59,28 +58,19 @@ function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
   );
 }
 
-function FolderCard({
+const FolderCard = memo(function FolderCard({
   card,
+  previewCount,
   onPress,
 }: {
   card: ShelfGroupCard;
-  onPress: () => void;
+  previewCount: number;
+  onPress: (archiveId: number) => void;
 }) {
-  const { width } = useWindowDimensions();
-  const coverWidth = 44;
-  const coverGap = 8;
-  const innerWidth = Math.max(
-    coverWidth,
-    width - spacing.three * 2 - 20
-  );
-  const previewCount = Math.max(
-    1,
-    Math.floor((innerWidth + coverGap) / (coverWidth + coverGap))
-  );
   const previewBooks = card.books.slice(0, previewCount);
   return (
     <Pressable
-      onPress={onPress}
+      onPress={() => onPress(card.archiveId)}
       style={({ pressed }) => [
         styles.folder,
         pressed ? styles.pressed : null,
@@ -109,6 +99,14 @@ function FolderCard({
       </View>
     </Pressable>
   );
+});
+
+function FolderSeparator() {
+  return <View style={styles.folderSeparator} />;
+}
+
+function folderKey(item: ShelfGroupCard): string {
+  return String(item.archiveId);
 }
 
 export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
@@ -122,10 +120,24 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const [query, setQuery] = useState('');
   const atTop = useRef(true);
   const dragStartAtTop = useRef(false);
   const blurTarget = useRef<ViewInstance>(null);
+
+  const previewCount = useMemo(() => {
+    const coverWidth = 44;
+    const coverGap = 8;
+    const innerWidth = Math.max(
+      coverWidth,
+      windowWidth - spacing.three * 2 - 20
+    );
+    return Math.max(
+      1,
+      Math.floor((innerWidth + coverGap) / (coverWidth + coverGap))
+    );
+  }, [windowWidth]);
 
   const books = shelf?.books ?? [];
   const groupCards = useMemo(() => buildShelfGroupCards(shelf), [shelf]);
@@ -161,12 +173,22 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     router.push({ pathname: '/book/[id]', params: { id: book.bookId } });
   };
 
-  const openGroup = (archiveId: number) => {
-    router.push({
-      pathname: '/group/[id]',
-      params: { id: String(archiveId) },
-    });
-  };
+  const openGroup = useCallback(
+    (archiveId: number) => {
+      router.push({
+        pathname: '/group/[id]',
+        params: { id: String(archiveId) },
+      });
+    },
+    [router]
+  );
+
+  const renderFolder = useCallback(
+    ({ item }: { item: ShelfGroupCard }) => (
+      <FolderCard card={item} previewCount={previewCount} onPress={openGroup} />
+    ),
+    [openGroup, previewCount]
+  );
 
   const onScroll = (event: any) => {
     atTop.current = event.nativeEvent.contentOffset.y <= 0;
@@ -259,41 +281,40 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
             />
           </>
         ) : (
-          <ScrollView
+          <FlatList
+            data={cards}
+            keyExtractor={folderKey}
+            renderItem={renderFolder}
+            ItemSeparatorComponent={FolderSeparator}
             contentContainerStyle={[
               styles.home,
               {
                 paddingTop: insets.top + 12,
                 paddingBottom: insets.bottom + 252,
+                flexGrow: cards.length ? 0 : 1,
               },
             ]}
             showsVerticalScrollIndicator={false}
             scrollEventThrottle={16}
             onScroll={onScroll}
             onScrollBeginDrag={onScrollBeginDrag}
-            onScrollEndDrag={onScrollEndDrag}>
-            {cards.length ? (
-              <View style={styles.folderGrid}>
-                {cards.map((card) => (
-                  <FolderCard
-                    key={card.archiveId}
-                    card={card}
-                    onPress={() => openGroup(card.archiveId)}
-                  />
-                ))}
-              </View>
-            ) : (
-              <EmptyMark />
-            )}
-
-            {cards.length ? (
-              <View style={styles.footer}>
-                <Text style={styles.shelfFooter}>
-                  共 {books.length} 本 · 下拉搜索全部书籍
-                </Text>
-              </View>
-            ) : null}
-          </ScrollView>
+            onScrollEndDrag={onScrollEndDrag}
+            initialNumToRender={4}
+            maxToRenderPerBatch={4}
+            updateCellsBatchingPeriod={40}
+            windowSize={5}
+            removeClippedSubviews
+            ListEmptyComponent={<EmptyMark />}
+            ListFooterComponent={
+              cards.length ? (
+                <View style={styles.footer}>
+                  <Text style={styles.shelfFooter}>
+                    共 {books.length} 本 · 下拉搜索全部书籍
+                  </Text>
+                </View>
+              ) : undefined
+            }
+          />
         )}
       </BlurTargetView>
       <TopBlur target={blurTarget} color={colors.background} />
@@ -392,10 +413,9 @@ const styles = StyleSheet.create({
   },
   home: {
     paddingHorizontal: spacing.three,
-    gap: 14,
   },
-  folderGrid: {
-    gap: 12,
+  folderSeparator: {
+    height: 12,
   },
   folder: {
     width: '100%',
@@ -489,7 +509,7 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
   },
   footer: {
-    marginTop: 10,
+    marginTop: 24,
     alignItems: 'center',
     gap: 12,
   },
