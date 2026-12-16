@@ -118,6 +118,7 @@ export async function summarizeBlocksWithLlm(
   ];
   const result = await chat(summarySettings(settings), apiKey, messages, [], {
     reasoningEffort: 'none',
+    unlimitedOutput: true,
   });
   await hooks.onUsage?.(result.usage);
   const parsed = parseJson<any>(result.content);
@@ -158,6 +159,7 @@ export async function summarizeChapterWithLlm(
   ];
   const result = await chat(summarySettings(settings), apiKey, messages, [], {
     reasoningEffort: 'none',
+    unlimitedOutput: true,
   });
   await hooks.onUsage?.(result.usage);
   const parsed = parseJson<any>(result.content);

@@ -92,7 +92,7 @@ export function AgentDebugView({
             label="参数"
             value={
               debug
-                ? `temperature ${debug.model.temperature} · max_tokens ${debug.model.maxTokens} · 最多 ${debug.model.maxToolCalls} 轮`
+                ? `temperature ${debug.model.temperature} · 输出不限 · 工具轮次不限`
                 : '—'
             }
           />

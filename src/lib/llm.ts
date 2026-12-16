@@ -40,6 +40,11 @@ export interface LlmRequestOptions {
    * latency and cost roughly in half.
    */
   reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
+  /**
+   * Omit `max_tokens` so the provider does not impose the app's own output
+   * cap. Used by the AI chat, where answers should run to the model's limit.
+   */
+  unlimitedOutput?: boolean;
 }
 
 export class LlmError extends Error {
@@ -107,9 +112,11 @@ export async function chat(
     model: settings.model,
     messages,
     temperature: settings.temperature,
-    max_tokens: settings.maxTokens,
     stream: false,
   };
+  if (!options.unlimitedOutput) {
+    body.max_tokens = settings.maxTokens;
+  }
   if (tools.length > 0) {
     body.tools = tools;
     body.tool_choice = 'auto';

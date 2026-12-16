@@ -39,7 +39,7 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 7. 如果读者问“我读到哪了”但没有指定书，先按最近阅读挑一本并说明是哪本，再给进度、当前章节、剩余章节和一个具体的下一步。
 8. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
 9. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
-10. 需要更多材料时调用工具；不要凭空猜测。最多调用 8 次工具。
+10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；资料足够后直接给出最终回答。
 11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
 13. 书架写操作（建组、移书、删组）已经可用：用户明确要求时直接调用 create_shelf_group / move_books_to_group / delete_shelf_group。先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多移 40 本。删除非空分组要先说明书会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”。
@@ -58,7 +58,6 @@ const HISTORY_MESSAGE_CHARS = 4_000;
 const SEARCH_ALL_BUDGET_MS = 60_000;
 const SEARCH_DOWNLOADED_BUDGET_MS = 30_000;
 const SEARCH_CONCURRENCY = 4;
-const AGENT_MIN_MAX_TOKENS = 4_096;
 
 const DETAIL_TOOLS = new Set([
   'get_book_info',
@@ -1650,16 +1649,12 @@ export class AgentRunner {
       { role: 'user', content: userMessage },
     ];
     const calls: AgentToolCall[] = [];
-    const llmSettings = {
-      ...settings.llm,
-      maxTokens: Math.max(settings.llm.maxTokens, AGENT_MIN_MAX_TOKENS),
-    };
     let content = '';
     let logged = messages.length;
     let lastUsage: unknown;
     let answered = false;
 
-    for (let step = 0; step < Math.max(1, settings.reading.maxToolCalls); step += 1) {
+    for (let step = 0; ; step += 1) {
       const stepDebug: AgentDebugStep = {
         round: step + 1,
         messages: messages.slice(logged).map((message) => this.debugMessage(message)),
@@ -1671,7 +1666,9 @@ export class AgentRunner {
       const started = Date.now();
       let result: LlmResult;
       try {
-        result = await chat(llmSettings, apiKey, messages, tools);
+        result = await chat(settings.llm, apiKey, messages, tools, {
+          unlimitedOutput: true,
+        });
       } catch (error) {
         stepDebug.durationMs = Date.now() - started;
         stepDebug.error = capForDebug(errorMessage(error), ERROR_LIMIT).text;
@@ -1791,7 +1788,7 @@ export class AgentRunner {
       const started = Date.now();
       try {
         const result = await chat(
-          llmSettings,
+          settings.llm,
           apiKey,
           [
             ...messages,
@@ -1802,7 +1799,7 @@ export class AgentRunner {
             },
           ],
           [],
-          { reasoningEffort: 'none' }
+          { reasoningEffort: 'none', unlimitedOutput: true }
         );
         finalStep.durationMs = Date.now() - started;
         const response = capForDebug(result.content, RESPONSE_LIMIT);
@@ -1820,13 +1817,10 @@ export class AgentRunner {
     }
 
     if (!content.trim()) {
-      content =
-        '模型没有返回最终文字（可能达到输出上限）。请重试一次，或把问题缩小一点。';
-      assistant.source = 'local';
-    } else {
-      assistant.source = 'llm';
+      throw new Error('模型返回了空回复');
     }
-    assistant.content = content;
+    assistant.content = content.trim();
+    assistant.source = 'llm';
     assistant.pending = false;
     assistant.tools = [...calls];
     assistant.debug = debug;
