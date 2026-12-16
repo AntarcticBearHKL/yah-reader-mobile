@@ -1,11 +1,11 @@
 import { BlurTargetView } from 'expo-blur';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
+  Bot,
   ChevronRight,
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
   X,
 } from 'lucide-react-native';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
@@ -79,9 +79,11 @@ const FolderCard = memo(function FolderCard({
         pressed ? styles.pressed : null,
       ]}>
       <View style={styles.folderHead}>
-        <Text style={styles.folderIndex}>
-          {String(index + 1).padStart(2, '0')}
-        </Text>
+        <View style={styles.folderIndexRail}>
+          <Text style={styles.folderIndex}>
+            {String(index + 1).padStart(2, '0')}
+          </Text>
+        </View>
         <Text style={styles.folderName} numberOfLines={1}>
           {card.name}
         </Text>
@@ -294,10 +296,22 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
             ListHeaderComponent={
               cards.length ? (
                 <View style={styles.homeHeader}>
-                  <Text style={styles.homeKicker}>书 架</Text>
-                  <Text style={styles.homeMeta}>
-                    {cards.length} 组 · {books.length} 本
-                  </Text>
+                  <View style={styles.homeTitleBlock}>
+                    <Text style={styles.homeKicker}>COLLECTION</Text>
+                    <Text style={styles.homeTitle}>书架</Text>
+                    <View style={styles.homeRule} />
+                  </View>
+                  <View style={styles.homeStats}>
+                    <View style={styles.homeStat}>
+                      <Text style={styles.homeStatValue}>{cards.length}</Text>
+                      <Text style={styles.homeStatLabel}>分组</Text>
+                    </View>
+                    <View style={styles.homeStatDivider} />
+                    <View style={styles.homeStat}>
+                      <Text style={styles.homeStatValue}>{books.length}</Text>
+                      <Text style={styles.homeStatLabel}>藏书</Text>
+                    </View>
+                  </View>
                 </View>
               ) : undefined
             }
@@ -323,7 +337,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               styles.sideButton,
               pressed ? styles.pressed : null,
             ]}>
-            <Sparkles size={22} color={colors.accentDeep} strokeWidth={1.9} />
+            <Bot size={22} color={colors.accentDeep} strokeWidth={1.8} />
             <Text style={styles.sideLabel}>AI</Text>
           </Pressable>
           <Pressable
@@ -417,21 +431,65 @@ const styles = StyleSheet.create({
   },
   homeHeader: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'flex-end',
     justifyContent: 'space-between',
-    marginBottom: 4,
+    paddingBottom: 14,
+    marginBottom: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.line,
+  },
+  homeTitleBlock: {
+    flexShrink: 1,
   },
   homeKicker: {
     color: colors.accentDeep,
-    fontFamily: fonts.bold,
-    fontSize: 11,
-    letterSpacing: 2,
-  },
-  homeMeta: {
-    color: colors.faint,
     fontFamily: fonts.mono,
-    fontSize: 9.5,
-    letterSpacing: 0.5,
+    fontSize: 8.5,
+    letterSpacing: 1.8,
+    marginBottom: 2,
+  },
+  homeTitle: {
+    color: colors.text,
+    fontFamily: fonts.bold,
+    fontSize: 32,
+    lineHeight: 38,
+    letterSpacing: 1.2,
+  },
+  homeRule: {
+    width: 26,
+    height: 3,
+    borderRadius: 1.5,
+    marginTop: 4,
+    backgroundColor: colors.accentDeep,
+  },
+  homeStats: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingBottom: 4,
+  },
+  homeStat: {
+    alignItems: 'flex-end',
+    gap: 1,
+  },
+  homeStatValue: {
+    color: colors.text,
+    fontFamily: fonts.mono,
+    fontSize: 17,
+    lineHeight: 20,
+    letterSpacing: -0.4,
+  },
+  homeStatLabel: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 9,
+    lineHeight: 12,
+    letterSpacing: 0.8,
+  },
+  homeStatDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 28,
+    backgroundColor: colors.lineStrong,
   },
   folderSeparator: {
     height: StyleSheet.hairlineWidth,
@@ -444,15 +502,21 @@ const styles = StyleSheet.create({
   folderHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
+    gap: 10,
+  },
+  folderIndexRail: {
+    width: 38,
+    height: 32,
+    justifyContent: 'center',
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderRightColor: colors.lineStrong,
   },
   folderIndex: {
-    width: 26,
     color: colors.accentDeep,
     fontFamily: fonts.mono,
     fontSize: 9.5,
     lineHeight: 14,
-    letterSpacing: 0.6,
+    letterSpacing: 1,
   },
   folderName: {
     flex: 1,
@@ -482,7 +546,7 @@ const styles = StyleSheet.create({
   },
   folderPreview: {
     marginTop: 4,
-    marginLeft: 35,
+    marginLeft: 48,
     color: colors.dim,
     fontFamily: fonts.regular,
     fontSize: 12,
@@ -537,9 +601,14 @@ const styles = StyleSheet.create({
     backgroundColor: colors.panel,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.lineStrong,
+    shadowColor: '#2b211a',
+    shadowOpacity: 0.18,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
   },
   sideLabel: {
-    color: colors.dim,
+    color: colors.textSoft,
     fontFamily: fonts.regular,
     fontSize: 9.5,
     lineHeight: 12,
