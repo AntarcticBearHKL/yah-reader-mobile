@@ -18,6 +18,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type ViewInstance,
 } from 'react-native';
@@ -65,6 +66,18 @@ function FolderCard({
   card: ShelfGroupCard;
   onPress: () => void;
 }) {
+  const { width } = useWindowDimensions();
+  const coverWidth = 44;
+  const coverGap = 8;
+  const innerWidth = Math.max(
+    coverWidth,
+    width - spacing.three * 2 - 20
+  );
+  const previewCount = Math.max(
+    1,
+    Math.floor((innerWidth + coverGap) / (coverWidth + coverGap))
+  );
+  const previewBooks = card.books.slice(0, previewCount);
   return (
     <Pressable
       onPress={onPress}
@@ -81,13 +94,9 @@ function FolderCard({
           {card.name}
         </Text>
         <View style={styles.folderCovers}>
-          {card.books.length ? (
-            card.books.slice(0, 3).map((book, index) => (
-              <View
-                key={book.bookId}
-                style={index > 0 ? styles.folderCoverOverlap : undefined}>
-                <Cover book={book} size="sm" />
-              </View>
+          {previewBooks.length ? (
+            previewBooks.map((book) => (
+              <Cover key={book.bookId} book={book} size="sm" />
             ))
           ) : (
             <Text style={styles.folderEmptyText}>空分组</Text>
@@ -431,10 +440,8 @@ const styles = StyleSheet.create({
     height: 60,
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
     marginTop: 8,
-  },
-  folderCoverOverlap: {
-    marginLeft: -10,
   },
   folderEmptyText: {
     color: colors.faint,
