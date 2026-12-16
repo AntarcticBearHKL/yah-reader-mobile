@@ -19,7 +19,11 @@ export default function RootLayout() {
               contentStyle: { backgroundColor: colors.background },
               animation: 'slide_from_right',
             }}>
-            <Stack.Screen name="(tabs)" options={{ animation: 'none' }} />
+            <Stack.Screen name="index" options={{ animation: 'none' }} />
+            <Stack.Screen name="ai" />
+            <Stack.Screen name="settings" />
+            <Stack.Screen name="reading" />
+            <Stack.Screen name="notes" />
             <Stack.Screen name="book/[id]" />
             <Stack.Screen name="group/[id]" />
             <Stack.Screen name="client-login" />

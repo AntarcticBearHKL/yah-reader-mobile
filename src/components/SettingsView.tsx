@@ -1,6 +1,7 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import {
+  ArrowLeft,
   Bookmark,
   Check,
   ChevronRight,
@@ -126,11 +127,17 @@ export function SettingsView() {
       <ScrollView
         contentContainerStyle={[
           styles.scroll,
-          { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 132 },
+          { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 32 },
         ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
+          <IconButton
+            icon={ArrowLeft}
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+            color={colors.dim}
+            size={19}
+          />
           <Brand />
         </View>
 
@@ -387,7 +394,9 @@ const styles = StyleSheet.create({
   },
   header: {
     minHeight: 36,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
   },
   account: {
     flexDirection: 'row',

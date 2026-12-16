@@ -1,6 +1,14 @@
 import { BlurTargetView } from 'expo-blur';
 import { useRouter } from 'expo-router';
-import { ChevronRight, Folder, RefreshCw, Search, X } from 'lucide-react-native';
+import {
+  ChevronRight,
+  Folder,
+  RefreshCw,
+  Search,
+  Settings,
+  Sparkles,
+  X,
+} from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -11,7 +19,6 @@ import {
   Text,
   TextInput,
   View,
-  useWindowDimensions,
   type ViewInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -53,11 +60,9 @@ function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
 
 function FolderCard({
   card,
-  width,
   onPress,
 }: {
   card: ShelfGroupCard;
-  width: number;
   onPress: () => void;
 }) {
   return (
@@ -65,7 +70,6 @@ function FolderCard({
       onPress={onPress}
       style={({ pressed }) => [
         styles.folder,
-        { width },
         pressed ? styles.pressed : null,
       ]}>
       <View style={styles.folderTab}>
@@ -105,7 +109,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
   const [query, setQuery] = useState('');
   const atTop = useRef(true);
   const dragStartAtTop = useRef(false);
@@ -127,8 +130,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
       },
     ];
   }, [books, groupCards]);
-  const cardWidth = Math.max(140, (width - spacing.three * 2 - 10) / 2);
-
   const allBooks = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return books
@@ -203,10 +204,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
             { paddingTop: searchOpen ? 2 : insets.top + 12 },
           ]}>
           {[0, 1, 2, 3].map((index) => (
-            <View
-              key={index}
-              style={[styles.skeletonFolder, { width: cardWidth }]}
-            />
+            <View key={index} style={styles.skeletonFolder} />
           ))}
         </View>
       </View>
@@ -232,7 +230,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                 styles.list,
                 {
                   paddingTop: searchOpen ? 2 : insets.top + 12,
-                  paddingBottom: 132 + insets.bottom,
+                  paddingBottom: insets.bottom + 28,
                   flexGrow: allBooks.length ? 0 : 1,
                 },
               ]}
@@ -253,7 +251,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               styles.home,
               {
                 paddingTop: insets.top + 12,
-                paddingBottom: 132 + insets.bottom,
+                paddingBottom: insets.bottom + 212,
               },
             ]}
             showsVerticalScrollIndicator={false}
@@ -267,7 +265,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                   <FolderCard
                     key={card.archiveId}
                     card={card}
-                    width={cardWidth}
                     onPress={() => openGroup(card.archiveId)}
                   />
                 ))}
@@ -281,33 +278,68 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                 <Text style={styles.shelfFooter}>
                   共 {books.length} 本 · 下拉搜索全部书籍
                 </Text>
-                <Pressable
-                  onPress={() => void refreshShelf()}
-                  disabled={loadingShelf}
-                  style={({ pressed }) => [
-                    styles.refreshButton,
-                    pressed ? styles.pressed : null,
-                    loadingShelf ? styles.refreshButtonBusy : null,
-                  ]}>
-                  {loadingShelf ? (
-                    <ActivityIndicator size="small" color={colors.accentDeep} />
-                  ) : (
-                    <RefreshCw
-                      size={14}
-                      color={colors.accentDeep}
-                      strokeWidth={1.8}
-                    />
-                  )}
-                  <Text style={styles.refreshText}>
-                    {loadingShelf ? '正在刷新…' : '刷新书架'}
-                  </Text>
-                </Pressable>
               </View>
             ) : null}
           </ScrollView>
         )}
       </BlurTargetView>
       <TopBlur target={blurTarget} color={colors.background} />
+      {mode === 'shelf' && !searchOpen ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.sideActions,
+            { bottom: Math.max(insets.bottom + 16, 24) },
+          ]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="AI"
+            onPress={() => {
+              setSearchOpen(false);
+              router.push('/ai');
+            }}
+            style={({ pressed }) => [
+              styles.sideButton,
+              pressed ? styles.pressed : null,
+            ]}>
+            <Sparkles size={20} color={colors.accentDeep} strokeWidth={1.9} />
+            <Text style={styles.sideLabel}>AI</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="刷新书架"
+            onPress={() => void refreshShelf()}
+            style={({ pressed }) => [
+              styles.sideButton,
+              pressed ? styles.pressed : null,
+            ]}>
+            {loadingShelf ? (
+              <ActivityIndicator size="small" color={colors.accentDeep} />
+            ) : (
+              <RefreshCw
+                size={18}
+                color={colors.accentDeep}
+                strokeWidth={1.9}
+              />
+            )}
+            <Text style={styles.sideLabel}>刷新</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="设置"
+            onPress={() => {
+              setSearchOpen(false);
+              router.push('/settings');
+            }}
+            style={({ pressed }) => [
+              styles.sideButton,
+              pressed ? styles.pressed : null,
+            ]}>
+            <Settings size={19} color={colors.accentDeep} strokeWidth={1.9} />
+            <Text style={styles.sideLabel}>设置</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -350,11 +382,10 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   folderGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
+    gap: 12,
   },
   folder: {
+    width: '100%',
     alignItems: 'flex-start',
   },
   folderTab: {
@@ -452,38 +483,43 @@ const styles = StyleSheet.create({
     fontSize: 10,
     letterSpacing: 0.3,
   },
-  refreshButton: {
-    alignSelf: 'center',
-    flexDirection: 'row',
+  sideActions: {
+    position: 'absolute',
+    right: 12,
+    gap: 10,
+    zIndex: 30,
+  },
+  sideButton: {
+    width: 54,
+    height: 54,
+    borderRadius: 12,
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
+    justifyContent: 'center',
+    gap: 2,
     backgroundColor: colors.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+    shadowColor: '#2b211a',
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 6,
   },
-  refreshButtonBusy: {
-    opacity: 0.7,
-  },
-  refreshText: {
+  sideLabel: {
     color: colors.dim,
     fontFamily: fonts.regular,
-    fontSize: 10.5,
-    letterSpacing: 0.2,
+    fontSize: 9,
+    lineHeight: 11,
   },
   pressed: {
     opacity: 0.55,
   },
   skeletonGrid: {
     paddingHorizontal: spacing.three,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
+    gap: 12,
   },
   skeletonFolder: {
-    height: 150,
+    height: 140,
     borderRadius: radius.card,
     backgroundColor: colors.backgroundSoft,
   },

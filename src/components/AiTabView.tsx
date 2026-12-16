@@ -2,6 +2,7 @@ import { BlurTargetView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
+  ArrowLeft,
   ArrowUp,
   ChevronDown,
   ChevronUp,
@@ -691,6 +692,11 @@ export function AiTabView() {
     void clearChat();
   };
 
+  const goBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  };
+
   if (!hasConversation) {
     return (
       <KeyboardAvoidingView
@@ -699,7 +705,7 @@ export function AiTabView() {
         <View
           style={[
             styles.home,
-            { paddingBottom: Math.max(insets.bottom + 8, 28) + 92 },
+            { paddingBottom: Math.max(insets.bottom + 12, 24) },
           ]}>
           <View style={styles.homeCenter}>
             <Text style={styles.homeBrand}>WeRead</Text>
@@ -762,6 +768,18 @@ export function AiTabView() {
             </View>
           </View>
         </View>
+        <Pressable
+          onPress={goBack}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="返回"
+          style={({ pressed }) => [
+            styles.backButton,
+            { top: insets.top + 4 },
+            pressed ? styles.pressed : null,
+          ]}>
+          <ArrowLeft size={18} color={colors.dim} strokeWidth={1.9} />
+        </Pressable>
       </KeyboardAvoidingView>
     );
   }
@@ -781,7 +799,7 @@ export function AiTabView() {
             contentContainerStyle={[
               styles.messages,
               {
-                paddingTop: insets.top + 16,
+                paddingTop: insets.top + 48,
                 paddingBottom: 72,
               },
             ]}
@@ -828,6 +846,18 @@ export function AiTabView() {
           </ScrollView>
         </BlurTargetView>
         <TopBlur target={blurTarget} color={colors.background} />
+        <Pressable
+          onPress={goBack}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="返回"
+          style={({ pressed }) => [
+            styles.backButton,
+            { top: insets.top + 4 },
+            pressed ? styles.pressed : null,
+          ]}>
+          <ArrowLeft size={18} color={colors.dim} strokeWidth={1.9} />
+        </Pressable>
 
         <Pressable
           onPress={startNewChat}
@@ -848,7 +878,7 @@ export function AiTabView() {
           {
             paddingBottom: keyboardOpen
               ? 12
-              : Math.max(insets.bottom + 8, 28) + 92,
+              : Math.max(insets.bottom + 10, 16),
           },
         ]}>
         <Pressable
@@ -975,6 +1005,20 @@ const styles = StyleSheet.create({
   },
   chatBody: {
     flex: 1,
+  },
+  backButton: {
+    position: 'absolute',
+    left: 12,
+    width: 40,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+    zIndex: 30,
+    elevation: 5,
   },
   fill: {
     flex: 1,

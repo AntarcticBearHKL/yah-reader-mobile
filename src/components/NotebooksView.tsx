@@ -76,7 +76,7 @@ export function NotebooksView() {
             styles.list,
             {
               paddingTop: searchOpen ? 2 : insets.top + 10,
-              paddingBottom: 132 + insets.bottom,
+              paddingBottom: insets.bottom + 28,
               flexGrow: data.length ? 0 : 1,
             },
           ]}
