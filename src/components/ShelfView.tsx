@@ -59,9 +59,11 @@ function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
 
 const FolderCard = memo(function FolderCard({
   card,
+  index,
   onPress,
 }: {
   card: ShelfGroupCard;
+  index: number;
   onPress: (archiveId: number) => void;
 }) {
   const previewText = card.books
@@ -77,6 +79,9 @@ const FolderCard = memo(function FolderCard({
         pressed ? styles.pressed : null,
       ]}>
       <View style={styles.folderHead}>
+        <Text style={styles.folderIndex}>
+          {String(index + 1).padStart(2, '0')}
+        </Text>
         <Text style={styles.folderName} numberOfLines={1}>
           {card.name}
         </Text>
@@ -187,8 +192,8 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   );
 
   const renderFolder = useCallback(
-    ({ item }: { item: ShelfGroupCard }) => (
-      <FolderCard card={item} onPress={openGroup} />
+    ({ item, index }: { item: ShelfGroupCard; index: number }) => (
+      <FolderCard card={item} index={index} onPress={openGroup} />
     ),
     [openGroup]
   );
@@ -286,11 +291,12 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
             windowSize={5}
             removeClippedSubviews
             ListEmptyComponent={<EmptyMark />}
-            ListFooterComponent={
+            ListHeaderComponent={
               cards.length ? (
-                <View style={styles.footer}>
-                  <Text style={styles.shelfFooter}>
-                    共 {books.length} 本
+                <View style={styles.homeHeader}>
+                  <Text style={styles.homeKicker}>书 架</Text>
+                  <Text style={styles.homeMeta}>
+                    {cards.length} 组 · {books.length} 本
                   </Text>
                 </View>
               ) : undefined
@@ -409,10 +415,28 @@ const styles = StyleSheet.create({
   home: {
     paddingHorizontal: spacing.three,
   },
+  homeHeader: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  homeKicker: {
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+    fontSize: 11,
+    letterSpacing: 2,
+  },
+  homeMeta: {
+    color: colors.faint,
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    letterSpacing: 0.5,
+  },
   folderSeparator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.line,
-    marginVertical: 16,
+    marginVertical: 17,
   },
   folder: {
     width: '100%',
@@ -420,14 +444,22 @@ const styles = StyleSheet.create({
   folderHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 9,
+  },
+  folderIndex: {
+    width: 26,
+    color: colors.accentDeep,
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    lineHeight: 14,
+    letterSpacing: 0.6,
   },
   folderName: {
     flex: 1,
     color: colors.text,
     fontFamily: fonts.bold,
-    fontSize: 21,
-    lineHeight: 29,
+    fontSize: 22,
+    lineHeight: 30,
     letterSpacing: 0.2,
   },
   folderMeta: {
@@ -449,12 +481,13 @@ const styles = StyleSheet.create({
     letterSpacing: 0,
   },
   folderPreview: {
-    marginTop: 5,
+    marginTop: 4,
+    marginLeft: 35,
     color: colors.dim,
     fontFamily: fonts.regular,
-    fontSize: 11.5,
-    lineHeight: 17,
-    letterSpacing: 0.1,
+    fontSize: 12,
+    lineHeight: 18,
+    letterSpacing: 0.15,
   },
   folderEmptyText: {
     color: colors.faint,
@@ -487,17 +520,6 @@ const styles = StyleSheet.create({
     color: colors.faint,
     fontFamily: fonts.regular,
     fontSize: 10.5,
-  },
-  footer: {
-    marginTop: 18,
-    alignItems: 'center',
-    gap: 12,
-  },
-  shelfFooter: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 10,
-    letterSpacing: 0.3,
   },
   sideActions: {
     position: 'absolute',
