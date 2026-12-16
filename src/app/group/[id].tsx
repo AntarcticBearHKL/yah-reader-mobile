@@ -11,6 +11,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BookListAction } from '@/components/BookListAction';
+import { Cover } from '@/components/Cover';
 import { EmptyMark } from '@/components/ui';
 import { groupBooksForArchive } from '@/lib/shelfGroups';
 import { colors, fonts, spacing } from '@/lib/theme';
@@ -43,6 +44,7 @@ const GroupBookRow = memo(function GroupBookRow({
         <Text style={styles.index}>
           {String(index + 1).padStart(2, '0')}
         </Text>
+        <Cover book={book} size="sm" />
         <View style={styles.rowMain}>
           <Text style={styles.title} numberOfLines={2}>
             {book.title}
@@ -88,7 +90,7 @@ export default function ShelfGroupScreen() {
   );
 
   // Commit the near-empty screen first so the tap switches pages immediately;
-  // rows mount on the next frame after navigation has begun.
+  // covers and rows mount on the next frame after navigation has begun.
   useEffect(() => {
     const frame = requestAnimationFrame(() => setShowList(true));
     return () => cancelAnimationFrame(frame);
@@ -153,8 +155,8 @@ export default function ShelfGroupScreen() {
             },
           ]}
           showsVerticalScrollIndicator={false}
-          initialNumToRender={8}
-          maxToRenderPerBatch={8}
+          initialNumToRender={6}
+          maxToRenderPerBatch={6}
           updateCellsBatchingPeriod={40}
           windowSize={5}
           removeClippedSubviews
@@ -173,23 +175,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.three,
   },
   row: {
-    minHeight: 72,
+    minHeight: 80,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 11,
+    paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.line,
   },
   rowTap: {
     flex: 1,
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: 10,
     minWidth: 0,
   },
   index: {
-    width: 26,
-    marginTop: 3,
+    width: 22,
     color: colors.accentDeep,
     fontFamily: fonts.mono,
     fontSize: 9.5,
