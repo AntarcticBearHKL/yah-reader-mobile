@@ -1557,6 +1557,53 @@ export class WereadClient {
     return { name: clean, archiveId: created.archiveId };
   }
 
+  async addBooksToShelf(
+    bookIds: string[]
+  ): Promise<{
+    shelfResult: any;
+    added: string[];
+    alreadyOnShelf: string[];
+  }> {
+    const clean = [...new Set(bookIds.map((id) => id.trim()).filter(Boolean))];
+    if (!clean.length) throw new WereadError('没有要添加的书');
+    if (clean.length > 40) throw new WereadError('一次最多添加 40 本');
+
+    let before: ShelfSnapshot | null = null;
+    try {
+      before = await this.fetchClientShelf();
+    } catch {
+      // Still try the add endpoint and verify the resulting shelf.
+    }
+    const onShelf = new Set((before?.books ?? []).map((book) => book.bookId));
+    const alreadyOnShelf = clean.filter((id) => onShelf.has(id));
+    const targets = clean.filter((id) => !onShelf.has(id));
+    if (!targets.length) {
+      return { shelfResult: null, added: [], alreadyOnShelf };
+    }
+
+    const result = await this.clientPost('/shelf/add', {
+      bookIds: targets,
+      albumIds: [],
+      follow: 0,
+      promoteId: '',
+    });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        const shelf = await this.fetchClientShelf();
+        const present = new Set(shelf.books.map((book) => book.bookId));
+        if (targets.every((id) => present.has(id))) {
+          return { shelfResult: result, added: targets, alreadyOnShelf };
+        }
+      } catch {
+        // Retry below.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+    throw new WereadError(
+      '微信读书没有把书加入书架：接口返回了成功，但书架同步里没有出现这些书。'
+    );
+  }
+
   async moveBooksToGroup(
     archiveId: number,
     name: string,

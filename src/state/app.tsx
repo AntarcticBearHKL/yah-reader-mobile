@@ -26,7 +26,11 @@ import {
 import { deleteFontFile } from '@/lib/googleFonts';
 import { startLoginKeepAlive, stopLoginKeepAlive } from '@/lib/keepAlive';
 import { setBackgroundTask } from '@/lib/backgroundWork';
-import { AgentRunner } from '@/lib/agent';
+import {
+  AgentRunner,
+  type AgentDownloadResult,
+  type AgentSummaryResult,
+} from '@/lib/agent';
 import { downloadedChapterUids } from '@/lib/chapterCache';
 import { cacheChapterImages } from '@/lib/imageCache';
 import { LlmError } from '@/lib/llm';
@@ -312,7 +316,7 @@ interface AppContextValue {
     maxBlocks: number,
     regenerate?: boolean
   ): Promise<void>;
-  summarizeBook(bookId: string): Promise<string | undefined>;
+  summarizeBook(bookId: string, regenerate?: boolean): Promise<string | undefined>;
   cancelAiSummary(): void;
   login(): void;
   webLogin(): void;
@@ -2181,7 +2185,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const summarizeBook = useCallback(
-    async (bookId: string): Promise<string | undefined> => {
+    async (bookId: string, regenerate = false): Promise<string | undefined> => {
       if (aiRunningRef.current) {
         return '正在总结另一本书，等这一本完成后再开始。';
       }
@@ -2212,7 +2216,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         endChapterUid: last.chapterUid,
         updatedAt: Date.now(),
       } satisfies AiBookState);
-      void startAiSummary(bookId, first.chapterUid, chapters.length, 0, false);
+      void startAiSummary(
+        bookId,
+        first.chapterUid,
+        chapters.length,
+        0,
+        regenerate
+      );
       return undefined;
     },
     [loadBook, startAiSummary]
@@ -2350,6 +2360,126 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     },
     [loadBook, publishDownloads]
+  );
+
+  const agentDownloadBook = useCallback(
+    async (bookId: string): Promise<AgentDownloadResult> => {
+      const existing = downloadJobsRef.current.get(bookId);
+      if (!existing || existing.status === 'failed') {
+        try {
+          await downloadBook(bookId);
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+      const started = Date.now();
+      for (;;) {
+        const job = downloadJobsRef.current.get(bookId);
+        if (job) {
+          if (job.status === 'queued' || job.status === 'running') {
+            if (Date.now() - started > 10 * 60_000) {
+              return {
+                ok: false,
+                status: 'failed',
+                title: job.title,
+                done: job.done,
+                total: job.total,
+                error: '下载超过 10 分钟仍未完成，任务仍在后台继续。',
+              };
+            }
+            await delay(400);
+            continue;
+          }
+          if (job.status === 'done') {
+            return {
+              ok: true,
+              status: 'done',
+              title: job.title,
+              done: job.done,
+              total: job.total,
+            };
+          }
+          return {
+            ok: false,
+            status: 'failed',
+            title: job.title,
+            done: job.done,
+            total: job.total,
+            error: job.error ?? '下载失败，可重试',
+          };
+        }
+        if (!downloadPendingRef.current.has(bookId)) {
+          return {
+            ok: false,
+            error: '这本书没有可下载的章节（可能是本机导入书或目录为空）。',
+          };
+        }
+        if (Date.now() - started > 30_000) {
+          return { ok: false, error: '下载任务没有成功启动。' };
+        }
+        await delay(150);
+      }
+    },
+    [downloadBook]
+  );
+
+  const agentSummarizeBook = useCallback(
+    async (
+      bookId: string,
+      options?: { regenerate?: boolean }
+    ): Promise<AgentSummaryResult> => {
+      if (aiRunningRef.current) {
+        return { ok: false, error: '正在总结另一本书，等当前总结完成后再开始。' };
+      }
+      if (!llmKeyRef.current) {
+        return {
+          ok: false,
+          error: '还没有配置模型。先在「我的 → 模型」填写 API Key。',
+        };
+      }
+      let cached = await dbGet<BookDetail>(`book:${bookId}`);
+      let detail = cached?.chapters.length ? cached : await loadBook(bookId);
+      if (!detail || !detail.chapters.length) {
+        return { ok: false, error: '这本书的目录还没有加载出来。' };
+      }
+      if (!detail.book.imported) {
+        const downloaded = await downloadedChapterUids(bookId);
+        const missing = detail.chapters.filter(
+          (chapter) => !downloaded.has(chapter.chapterUid)
+        );
+        if (missing.length) {
+          const downloadedResult = await agentDownloadBook(bookId);
+          if (!downloadedResult.ok) {
+            return {
+              ok: false,
+              error: `摘要前需要先下载全书，但下载失败：${downloadedResult.error ?? '未知错误'}`,
+            };
+          }
+          cached = await dbGet<BookDetail>(`book:${bookId}`);
+          detail = cached?.chapters.length ? cached : await loadBook(bookId);
+          if (!detail || !detail.chapters.length) {
+            return { ok: false, error: '这本书的目录还没有加载出来。' };
+          }
+        }
+      }
+      if (aiRunningRef.current) {
+        return { ok: false, error: '正在总结另一本书，等当前总结完成后再开始。' };
+      }
+      const error = await summarizeBook(bookId, options?.regenerate === true);
+      if (error) return { ok: false, error };
+      return {
+        ok: true,
+        started: true,
+        bookId,
+        title: detail.book.title,
+        chapters: detail.chapters.length,
+        message: `已开始为《${detail.book.title}》生成全书摘要（${detail.chapters.length} 章），摘要会写入书内，阅读器里可查看进度。`,
+      };
+    },
+    [agentDownloadBook, loadBook, summarizeBook]
   );
 
   const updateReadingProgress = useCallback(
@@ -2739,6 +2869,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
             void loadNotebooks(true);
           },
           clientWriteEnabled,
+          actions: {
+            downloadBook: agentDownloadBook,
+            summarizeBook: agentSummarizeBook,
+          },
         });
         setAgent((previous) => {
           const messages = mergeMessage(previous.messages, final);
@@ -2759,7 +2893,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
     },
-    [clientWriteEnabled, loadBook, loadShelf, runner, setAgent, recordUsage]
+    [
+      agentDownloadBook,
+      agentSummarizeBook,
+      clientWriteEnabled,
+      loadBook,
+      loadNotebooks,
+      loadShelf,
+      runner,
+      setAgent,
+      recordUsage,
+    ]
   );
 
   const startCoReading = useCallback(

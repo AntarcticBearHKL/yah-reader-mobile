@@ -181,10 +181,33 @@ export const TOOL_META: ToolMeta[] = [
     },
   },
   {
-    name: 'remove_shelf_books',
+    name: 'add_shelf_books',
+    label: '添加书籍到书架',
+    description:
+      '把一本或多本书加入读者的微信读书书架。可以先用 search_weread_books 在微信读书全站搜索书名找到 bookId，再调用本工具；已经在书架里的书会自动跳过。传 bookIds，一次最多 40 本。添加成功后会刷新书架。需要已启用客户端写权限。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要加入书架的 bookId 列表，最多 40 本',
+        },
+        bookId: {
+          type: 'string',
+          description: '只添加一本书时可直接传单个 bookId',
+        },
+      },
+      required: ['bookIds'],
+    },
+  },
+  {
+    name: 'delete_books',
     label: '删除书籍并清理记录',
     description:
-      '把一本或多本书从读者微信读书书架移除，并自动清理它们在账号里的所有关联记录：划线与笔记、书签、想法/书评、阅读记录/在读与读完状态、浏览记录，同时清理本机缓存。传 bookIds，一次最多 40 本。用户明确要求删除/移除书籍时直接调用，不要让用户手动逐项删除记录。导入书的上传源文件可能仍由微信读书服务端保留。删除前先用 list_shelf_books 或 search_library 确认书名和 bookId。',
+      '删除书籍：把一本或多本书从读者微信读书书架移除，并自动清理它们在账号里的所有关联记录：划线与笔记、书签、想法/书评、阅读记录/在读与读完状态、浏览记录，同时清理本机缓存。传 bookIds，一次最多 40 本。用户明确要求删除/移除书籍时直接调用，不要让用户手动逐项删除记录。导入书的上传源文件可能仍由微信读书服务端保留。删除前先用 list_shelf_books 或 search_library 确认书名和 bookId。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -426,6 +449,38 @@ export const TOOL_META: ToolMeta[] = [
         after: { type: 'number', description: '向后取几段，默认 2，最多 8' },
       },
       required: ['chapterUid'],
+    },
+  },
+  {
+    name: 'download_book',
+    label: '下载全书到本机',
+    description:
+      '把指定书籍的全部章节下载并缓存到本机，供离线阅读和后续摘要使用。会等待下载完成并返回成功/失败与章节进度；如果已经在下载会等待现有任务。bookId 可以来自书架或 search_weread_books。',
+    group: '阅读',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '要下载的 bookId；省略时使用当前书' },
+      },
+    },
+  },
+  {
+    name: 'summarize_book',
+    label: '生成全书摘要',
+    description:
+      '在系统中为指定书籍启动 AI 全书摘要：生成段总结、章概要和书内摘要并写回书籍（不是只在聊天里回答）。如果章节尚未下载完成会自动先下载；需要已配置模型 API Key。默认跳过已生成且未变化的段落，regenerate=true 会重新生成覆盖旧摘要。摘要会在后台运行，可再用 get_summary_status 查询完成情况。',
+    group: '阅读',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '要生成摘要的 bookId；省略时使用当前书' },
+        regenerate: {
+          type: 'boolean',
+          description: '是否重新生成已有摘要，默认 false',
+        },
+      },
     },
   },
   {

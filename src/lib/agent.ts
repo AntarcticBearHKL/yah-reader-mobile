@@ -39,12 +39,13 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 7. 如果读者问“我读到哪了”但没有指定书，先按最近阅读挑一本并说明是哪本，再给进度、当前章节、剩余章节和一个具体的下一步。
 8. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
 9. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
-10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；互不依赖的工具调用可以放在同一轮同时发起（应用会并发执行），资料足够后直接给出最终回答。
+10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；互不依赖的工具调用可以放在同一轮同时发起（应用会并发执行），有先后依赖的工具必须等上一步成功后再调用（例如先 search_weread_books / add_shelf_books 再加书或移书，先 download_book 完成后再 summarize_book），资料足够后直接给出最终回答。
 11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
-13. 书架写操作（建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 create_shelf_group / move_books_to_group / delete_shelf_group / remove_shelf_books。先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多移或删除 40 本。删除书用 remove_shelf_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录；导入书的上传源文件可能仍由微信读书服务端保留。不要让读者手动删除。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 remove_shelf_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”。
+13. 书架写操作（添加书、建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group。添加书先用 search_weread_books 或 search_library 找到 bookId，再用 add_shelf_books 加入书架，不要说不能加书；删除书用 delete_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录，不要说不能删书；导入书的上传源文件可能仍由微信读书服务端保留。建组先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多添加、移或删除 40 本。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 delete_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”或“没有工具”。
 14. 如果写工具返回凭据或权限错误，让读者打开「我的 → 书架写权限」扫码启用客户端登录；不要编造成功，也不要反复重试同一个失败请求。
-15. 用简体中文回答，并使用标准 Markdown：标题、列表、粗体、引用、表格、任务列表、删除线、==高亮==、~下标~、^上标^、$行内公式$、$$块公式$$。短回答优先用段落，不要为了排版堆标题；不要输出 HTML。`;
+15. 下载与 AI 摘要已经可以在系统里操作：用户要求下载某本书到本机时调用 download_book；要求给某本书生成/写入摘要时调用 summarize_book（它会生成段总结、章概要和书内摘要并写回书籍，不是只在聊天里说摘要）。summarize_book 会在需要时自动先下载未下载章节；也可以先调用 download_book 再调用 summarize_book。启动摘要后不要谎称已完成，可说明正在后台生成，需要时用 get_summary_status 查询覆盖情况；不要把摘要、下载说成做不到。
+16. 用简体中文回答，并使用标准 Markdown：标题、列表、粗体、引用、表格、任务列表、删除线、==高亮==、~下标~、^上标^、$行内公式$、$$块公式$$。短回答优先用段落，不要为了排版堆标题；不要输出 HTML。`;
 
 const PROMPT_LIMIT = 40_000;
 const MESSAGE_LIMIT = 6_000;
@@ -81,6 +82,8 @@ const BOOK_ID_TOOLS = new Set([
   ...DETAIL_TOOLS,
   'search_imported_text',
   'read_imported_chapter',
+  'download_book',
+  'summarize_book',
 ]);
 
 function capForDebug(text: string, limit: number): { text: string; truncated: boolean } {
@@ -140,6 +143,33 @@ function truncateNumber(value?: number): string {
   return String(Math.round(number));
 }
 
+export interface AgentDownloadResult {
+  ok: boolean;
+  status?: 'done' | 'failed';
+  title?: string;
+  done?: number;
+  total?: number;
+  error?: string;
+}
+
+export interface AgentSummaryResult {
+  ok: boolean;
+  started?: boolean;
+  bookId?: string;
+  title?: string;
+  chapters?: number;
+  error?: string;
+  message?: string;
+}
+
+export interface AgentActions {
+  downloadBook?: (bookId: string) => Promise<AgentDownloadResult>;
+  summarizeBook?: (
+    bookId: string,
+    options?: { regenerate?: boolean }
+  ) => Promise<AgentSummaryResult>;
+}
+
 export interface AgentRunOptions {
   bookId?: string;
   question: string;
@@ -156,6 +186,7 @@ export interface AgentRunOptions {
   onUsage?: (usage: unknown) => void | Promise<void>;
   onShelfChanged?: () => void | Promise<void>;
   clientWriteEnabled?: boolean;
+  actions?: AgentActions;
 }
 
 interface AgentRunInternal extends AgentRunOptions {
@@ -338,8 +369,8 @@ export class AgentRunner {
     lines.push('【书架写权限】');
     lines.push(
       options.clientWriteEnabled
-        ? '已启用。可以直接调用 create_shelf_group、move_books_to_group、delete_shelf_group、remove_shelf_books，不要再说没有写权限，也不要让读者手动删书或建组。'
-        : '未启用。读者要建组/移书/删组/删除书架上的书时，先让他到「我的 → 书架写权限」扫码启用，再调用写工具。'
+        ? '已启用。可以直接调用 add_shelf_books、delete_books、create_shelf_group、move_books_to_group、delete_shelf_group，不要再说没有写权限，也不要让读者手动加书、删书或建组。'
+        : '未启用。读者要加书/删书/建组/移书/删组时，先让他到「我的 → 书架写权限」扫码启用，再调用写工具。'
     );
     lines.push('');
     lines.push('【对话方式】');
@@ -450,7 +481,8 @@ export class AgentRunner {
     bookId: string | undefined,
     detail: BookDetail | undefined,
     shelf: Book[],
-    shelfGroups: ShelfGroup[] = []
+    shelfGroups: ShelfGroup[] = [],
+    actions?: AgentActions
   ): Promise<unknown> {
     // Tools that read a specific book need an explicit bookId in the general
     // chat. Legacy per-book conversations still supply a default.
@@ -757,6 +789,37 @@ export class AgentRunner {
           result,
         };
       }
+      case 'add_shelf_books': {
+        const rawIds = Array.isArray(args.bookIds)
+          ? args.bookIds
+          : args.bookId !== undefined && args.bookId !== null
+            ? [args.bookId]
+            : [];
+        const bookIds = [
+          ...new Set(
+            rawIds.map((id) => String(id).trim()).filter(Boolean)
+          ),
+        ];
+        if (!bookIds.length) return { error: 'bookIds 不能为空' };
+        if (bookIds.length > 40) {
+          return { error: '一次最多添加 40 本，请分批' };
+        }
+        const { shelfResult, added, alreadyOnShelf } =
+          await this.weread.addBooksToShelf(bookIds);
+        this.shelfChanged = true;
+        return {
+          ok: true,
+          addedCount: added.length,
+          alreadyOnShelfCount: alreadyOnShelf.length,
+          added,
+          alreadyOnShelf,
+          result: shelfResult,
+          message: added.length
+            ? `已加入书架 ${added.length} 本${alreadyOnShelf.length ? `，另有 ${alreadyOnShelf.length} 本原本就在书架` : ''}`
+            : `这些书原本就在书架里（${alreadyOnShelf.length} 本）`,
+        };
+      }
+      case 'delete_books':
       case 'remove_shelf_books': {
         const rawIds = Array.isArray(args.bookIds)
           ? args.bookIds
@@ -770,16 +833,16 @@ export class AgentRunner {
         ];
         if (!bookIds.length) return { error: 'bookIds 不能为空' };
         if (bookIds.length > 40) {
-          return { error: '一次最多从书架移除 40 本，请分批' };
+          return { error: '一次最多删除 40 本，请分批' };
         }
         const known = new Map(shelf.map((book) => [book.bookId, book.title]));
         const { shelfResult, cleanup } = await this.weread.removeBooksFromShelf(bookIds);
         this.shelfChanged = true;
         const cleanupSummary = cleanup.errors.length
-          ? `已从书架移除，并自动清理关联记录；但有 ${cleanup.errors.length} 项清理失败：${cleanup.errors
+          ? `已删除并从书架移除，自动清理关联记录；但有 ${cleanup.errors.length} 项清理失败：${cleanup.errors
               .slice(0, 3)
               .join('；')}`
-          : `已从书架移除并自动清理关联记录：划线/笔记/书签 ${cleanup.bookmarksDeleted} 条、想法/书评 ${cleanup.reviewsDeleted} 条、阅读记录 ${cleanup.readingRecordsDeleted} 条、浏览记录 ${cleanup.historyDeleted} 条，本机缓存已清理`;
+          : `已删除并从书架移除，自动清理关联记录：划线/笔记/书签 ${cleanup.bookmarksDeleted} 条、想法/书评 ${cleanup.reviewsDeleted} 条、阅读记录 ${cleanup.readingRecordsDeleted} 条、浏览记录 ${cleanup.historyDeleted} 条，本机缓存已清理`;
         return {
           ok: true,
           removedCount: bookIds.length,
@@ -790,6 +853,48 @@ export class AgentRunner {
           cleanup,
           message: cleanupSummary,
           result: shelfResult,
+        };
+      }
+      case 'download_book': {
+        if (!actions?.downloadBook) {
+          return { error: '当前环境没有连接系统下载功能。' };
+        }
+        const result = await actions.downloadBook(targetBookId);
+        if (!result.ok) {
+          return {
+            error: result.error ?? '下载失败',
+            bookId: targetBookId,
+            status: result.status,
+            done: result.done,
+            total: result.total,
+          };
+        }
+        return {
+          ok: true,
+          bookId: targetBookId,
+          title: result.title,
+          done: result.done,
+          total: result.total,
+          message: `已下载《${result.title ?? targetBookId}》全部章节到本机（${result.done ?? result.total ?? 0}/${result.total ?? 0} 章）`,
+        };
+      }
+      case 'summarize_book': {
+        if (!actions?.summarizeBook) {
+          return { error: '当前环境没有连接系统摘要功能。' };
+        }
+        const result = await actions.summarizeBook(targetBookId, {
+          regenerate: args.regenerate === true,
+        });
+        if (!result.ok) {
+          return { error: result.error ?? '无法开始摘要', bookId: targetBookId };
+        }
+        return {
+          ok: true,
+          started: Boolean(result.started),
+          bookId: targetBookId,
+          title: result.title,
+          chapters: result.chapters,
+          message: result.message,
         };
       }
       case 'delete_shelf_group': {
@@ -1823,7 +1928,8 @@ export class AgentRunner {
                 bookId,
                 detail,
                 shelf,
-                shelfGroups ?? []
+                shelfGroups ?? [],
+                options.actions
               );
               entry.status = 'done';
               entry.durationMs = Date.now() - toolStarted;
