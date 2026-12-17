@@ -455,7 +455,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'download_book',
     label: '下载全书到本机',
     description:
-      '把指定书籍的全部章节下载并缓存到本机，供离线阅读和后续摘要使用。会等待下载完成并返回成功/失败与章节进度；如果已经在下载会等待现有任务。bookId 可以来自书架或 search_weread_books。',
+      '提交下载任务，把指定书籍的全部章节下载并缓存到本机，供离线阅读和后续摘要使用。调用后会立即返回（正在下载或排队中），不会等待整本下载完成；用 get_download_status 查看实时进度。如果已在下载会复用现有任务；bookId 可以来自书架或 search_weread_books。',
     group: '阅读',
     defaultEnabled: true,
     parameters: {
@@ -483,7 +483,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'summarize_book',
     label: '生成全书摘要',
     description:
-      '在系统中为指定书籍启动 AI 全书摘要：生成段总结、章概要和书内摘要并写回书籍（不是只在聊天里回答）。如果章节尚未下载完成会自动先下载；需要已配置模型 API Key。默认跳过已生成且未变化的段落，regenerate=true 会重新生成覆盖旧摘要。摘要会在后台运行，可再用 get_summary_status 查询完成情况。',
+      '提交 AI 全书摘要任务：生成段总结、章概要和书内摘要并写回书籍（不是只在聊天里回答），调用后立即返回，不等待摘要全部完成。如果章节尚未下载会先提交下载并自动在下载完成后开始摘要；需要已配置模型 API Key。默认跳过已生成且未变化的段落，regenerate=true 会重新生成覆盖旧摘要。用 get_summary_status 查看实时进度，用 get_download_status 查看前置下载进度。',
     group: '阅读',
     defaultEnabled: true,
     parameters: {

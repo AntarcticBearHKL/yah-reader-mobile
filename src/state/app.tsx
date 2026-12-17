@@ -549,6 +549,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [usageVersion, setUsageVersion] = useState(0);
   const aiRunningRef = useRef(false);
   const aiCancelRef = useRef(false);
+  const pendingSummaryRef = useRef<{
+    bookId: string;
+    title: string;
+    regenerate: boolean;
+    error?: string;
+  } | null>(null);
   const [agent, setAgentState] = useState<AgentState>(EMPTY_AGENT);
   const [chatHistory, setChatHistory] = useState<ChatHistoryEntry[]>([]);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -2385,7 +2391,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const agentDownloadBook = useCallback(
     async (bookId: string): Promise<AgentDownloadResult> => {
       const existing = downloadJobsRef.current.get(bookId);
-      if (!existing || existing.status === 'failed') {
+      if (
+        !downloadPendingRef.current.has(bookId) &&
+        (!existing || existing.status === 'failed')
+      ) {
         try {
           await downloadBook(bookId);
         } catch (error) {
@@ -2395,53 +2404,53 @@ export function AppProvider({ children }: { children: ReactNode }) {
           };
         }
       }
-      const started = Date.now();
-      for (;;) {
-        const job = downloadJobsRef.current.get(bookId);
-        if (job) {
-          if (job.status === 'queued' || job.status === 'running') {
-            if (Date.now() - started > 10 * 60_000) {
-              return {
-                ok: false,
-                status: 'failed',
-                title: job.title,
-                done: job.done,
-                total: job.total,
-                error: '下载超过 10 分钟仍未完成，任务仍在后台继续。',
-              };
-            }
-            await delay(400);
-            continue;
-          }
-          if (job.status === 'done') {
-            return {
-              ok: true,
-              status: 'done',
-              title: job.title,
-              done: job.done,
-              total: job.total,
-            };
-          }
-          return {
-            ok: false,
-            status: 'failed',
-            title: job.title,
-            done: job.done,
-            total: job.total,
-            error: job.error ?? '下载失败，可重试',
-          };
-        }
-        if (!downloadPendingRef.current.has(bookId)) {
-          return {
-            ok: false,
-            error: '这本书没有可下载的章节（可能是本机导入书或目录为空）。',
-          };
-        }
-        if (Date.now() - started > 30_000) {
-          return { ok: false, error: '下载任务没有成功启动。' };
-        }
-        await delay(150);
+      const job = downloadJobsRef.current.get(bookId);
+      if (job) {
+        const percent =
+          job.total > 0
+            ? Math.min(100, Math.round((job.done / job.total) * 100))
+            : 0;
+        const error =
+          job.status === 'failed'
+            ? job.error ?? '下载失败，可重试'
+            : job.error;
+        return {
+          ok: job.status !== 'failed',
+          status: job.status,
+          title: job.title,
+          done: job.done,
+          total: job.total,
+          percent,
+          ...(error ? { error } : {}),
+          ...(job.status === 'queued' || job.status === 'running'
+            ? {
+                message: `已提交下载《${job.title}》：当前 ${job.done}/${job.total} 章（${percent}%），可用 get_download_status 查看进度`,
+              }
+            : {}),
+        };
       }
+      if (downloadPendingRef.current.has(bookId)) {
+        const cached = await dbGet<BookDetail>(`book:${bookId}`);
+        const shelfBook = shelfRef.current?.books.find(
+          (item) => item.bookId === bookId
+        );
+        const title = cached?.book.title ?? shelfBook?.title;
+        const total =
+          cached?.chapters.length || shelfBook?.chapterCount || 0;
+        return {
+          ok: true,
+          status: 'running',
+          title,
+          done: 0,
+          total,
+          percent: 0,
+          message: '已提交下载，正在准备任务；可用 get_download_status 查看进度',
+        };
+      }
+      return {
+        ok: false,
+        error: '这本书没有可下载的章节（可能是本机导入书或目录为空）。',
+      };
     },
     [downloadBook]
   );
@@ -2460,6 +2469,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
           error: '还没有配置模型。先在「我的 → 模型」填写 API Key。',
         };
       }
+      const pending = pendingSummaryRef.current;
+      if (pending && !pending.error) {
+        if (pending.bookId === bookId) {
+          return {
+            ok: true,
+            started: false,
+            queued: true,
+            status: 'queued',
+            bookId,
+            title: pending.title,
+            message: `《${pending.title}》的摘要已提交，仍在等待下载完成后自动开始；可用 get_download_status 和 get_summary_status 查看进度。`,
+          };
+        }
+        return {
+          ok: false,
+          error: `已有一条等待中的摘要任务（《${pending.title}》），请稍后再提交。`,
+        };
+      }
+      if (pending?.error) pendingSummaryRef.current = null;
       let cached = await dbGet<BookDetail>(`book:${bookId}`);
       let detail = cached?.chapters.length ? cached : await loadBook(bookId);
       if (!detail || !detail.chapters.length) {
@@ -2475,14 +2503,72 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (!downloadedResult.ok) {
             return {
               ok: false,
-              error: `摘要前需要先下载全书，但下载失败：${downloadedResult.error ?? '未知错误'}`,
+              error: `摘要前需要先下载全书，但提交下载失败：${downloadedResult.error ?? '未知错误'}`,
             };
           }
-          cached = await dbGet<BookDetail>(`book:${bookId}`);
-          detail = cached?.chapters.length ? cached : await loadBook(bookId);
-          if (!detail || !detail.chapters.length) {
-            return { ok: false, error: '这本书的目录还没有加载出来。' };
-          }
+          const entry: {
+            bookId: string;
+            title: string;
+            regenerate: boolean;
+            error?: string;
+          } = {
+            bookId,
+            title: detail.book.title,
+            regenerate: options?.regenerate === true,
+          };
+          pendingSummaryRef.current = entry;
+          void (async () => {
+            const startedAt = Date.now();
+            let lastJob: DownloadJob | undefined;
+            for (;;) {
+              if (pendingSummaryRef.current !== entry) return;
+              const job = downloadJobsRef.current.get(bookId);
+              if (job) {
+                lastJob = job;
+                if (job.status === 'queued' || job.status === 'running') {
+                  if (Date.now() - startedAt > 10 * 60_000) {
+                    entry.error = '等待下载超时，摘要没有开始。';
+                    return;
+                  }
+                  await delay(400);
+                  continue;
+                }
+                break;
+              }
+              if (downloadPendingRef.current.has(bookId)) {
+                if (Date.now() - startedAt > 30_000) {
+                  entry.error = '下载任务没有成功启动，摘要没有开始。';
+                  return;
+                }
+                await delay(200);
+                continue;
+              }
+              entry.error = lastJob?.error ?? '下载没有完成，摘要未开始。';
+              return;
+            }
+            if (pendingSummaryRef.current !== entry) return;
+            const job = downloadJobsRef.current.get(bookId);
+            if (!job || job.status !== 'done') {
+              entry.error = job?.error ?? '下载没有完成，摘要未开始。';
+              return;
+            }
+            if (aiRunningRef.current) {
+              entry.error = '正在总结另一本书，摘要没有开始。';
+              return;
+            }
+            pendingSummaryRef.current = null;
+            await summarizeBook(bookId, entry.regenerate);
+          })();
+          return {
+            ok: true,
+            started: false,
+            queued: true,
+            status: 'queued',
+            bookId,
+            title: detail.book.title,
+            chapters: detail.chapters.length,
+            message: `已提交《${detail.book.title}》的全书摘要：尚有 ${missing.length} 章未下载，会先下载，完成后自动开始摘要。可用 get_download_status 和 get_summary_status 查看进度。`,
+          };
         }
       }
       if (aiRunningRef.current) {
@@ -2493,10 +2579,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return {
         ok: true,
         started: true,
+        queued: false,
+        status: 'started',
         bookId,
         title: detail.book.title,
         chapters: detail.chapters.length,
-        message: `已开始为《${detail.book.title}》生成全书摘要（${detail.chapters.length} 章），摘要会写入书内，阅读器里可查看进度。`,
+        message: `已提交并为《${detail.book.title}》启动全书摘要（${detail.chapters.length} 章），摘要会在后台写入书内；可用 get_summary_status 查看进度。`,
       };
     },
     [agentDownloadBook, loadBook, summarizeBook]
@@ -2582,6 +2670,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const getAgentSummaryProgress = useCallback(
     async (bookId?: string): Promise<AgentSummaryProgressResult> => {
+      const pending = pendingSummaryRef.current;
+      if (pending && (!bookId || pending.bookId === bookId)) {
+        return {
+          running: aiSummaryRef.current.running,
+          queued: !pending.error,
+          queuedBookId: pending.bookId,
+          queuedTitle: pending.title,
+          queuedReason:
+            pending.error ?? '等待下载完成后自动开始摘要',
+          activeBookId: aiSummaryRef.current.running
+            ? aiSummaryRef.current.bookId
+            : undefined,
+          bookId: pending.bookId,
+          title: pending.title,
+          matchesBook: bookId ? pending.bookId === bookId : true,
+          totalChapters: 0,
+          doneChapters: 0,
+          totalBlocks: 0,
+          doneBlocks: 0,
+          failedBlocks: 0,
+          percent: 0,
+          ...(pending.error ? { error: pending.error } : {}),
+        };
+      }
       const current = aiSummaryRef.current;
       let title: string | undefined;
       if (current.bookId) {
