@@ -193,7 +193,8 @@ function HomeHeader({
   const active = HOME_TABS.find((item) => item.key === tab) ?? HOME_TABS[0];
   return (
     <View style={[styles.homeHeader, { paddingTop: top }]}>
-      <View style={styles.homeTabs}>
+      <Text style={styles.homeKicker}>{active.kicker}</Text>
+      <View style={styles.homeTitles}>
         {HOME_TABS.map((item) => {
           const selected = item.key === tab;
           return (
@@ -204,30 +205,25 @@ function HomeHeader({
               onPress={() => onChange(item.key)}
               hitSlop={6}
               style={({ pressed }) => [
-                styles.homeTab,
+                styles.homeTitleTab,
                 pressed ? styles.pressed : null,
               ]}>
               <Text
                 style={[
-                  styles.homeTabText,
-                  selected ? styles.homeTabTextActive : null,
+                  styles.homeTitle,
+                  selected ? styles.homeTitleActive : null,
                 ]}>
                 {item.label}
               </Text>
               <View
                 style={[
-                  styles.homeTabMark,
-                  selected ? styles.homeTabMarkActive : null,
+                  styles.homeRule,
+                  selected ? styles.homeRuleActive : null,
                 ]}
               />
             </Pressable>
           );
         })}
-      </View>
-      <View style={styles.homeTitleBlock}>
-        <Text style={styles.homeKicker}>{active.kicker}</Text>
-        <Text style={styles.homeTitle}>{active.label}</Text>
-        <View style={styles.homeRule} />
       </View>
     </View>
   );
@@ -661,38 +657,13 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.line,
   },
-  homeTabs: {
+  homeTitles: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 24,
   },
-  homeTab: {
-    alignItems: 'center',
-    gap: 4,
-  },
-  homeTabText: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 15,
-    lineHeight: 21,
-    letterSpacing: 0.4,
-  },
-  homeTabTextActive: {
-    color: colors.accentDeep,
-    fontFamily: fonts.bold,
-  },
-  homeTabMark: {
-    width: 16,
-    height: 2,
-    borderRadius: 1,
-    backgroundColor: 'transparent',
-  },
-  homeTabMarkActive: {
-    backgroundColor: colors.accentDeep,
-  },
-  homeTitleBlock: {
-    marginTop: 8,
-    alignSelf: 'flex-start',
+  homeTitleTab: {
+    alignItems: 'flex-start',
   },
   homeKicker: {
     color: colors.accentDeep,
@@ -702,17 +673,23 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   homeTitle: {
-    color: colors.text,
+    color: colors.faint,
     fontFamily: fonts.bold,
     fontSize: 32,
     lineHeight: 38,
     letterSpacing: 1.2,
+  },
+  homeTitleActive: {
+    color: colors.text,
   },
   homeRule: {
     width: 26,
     height: 3,
     borderRadius: 1.5,
     marginTop: 4,
+    backgroundColor: 'transparent',
+  },
+  homeRuleActive: {
     backgroundColor: colors.accentDeep,
   },
   folderSeparator: {
