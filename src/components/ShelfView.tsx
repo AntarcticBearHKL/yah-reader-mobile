@@ -24,7 +24,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BookListAction } from '@/components/BookListAction';
 import { Cover } from '@/components/Cover';
-import { HomeInsights } from '@/components/HomeInsights';
 import {
   HomeNotes,
   NotebookRow,
@@ -236,8 +235,6 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     loadBook,
     notebooks,
     loadingNotebooks,
-    loadingStats,
-    loadStats,
     searchOpen,
     setSearchOpen,
     refreshShelf,
@@ -357,16 +354,11 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   );
 
   const refreshActive = () => {
-    if (homeTab === 'shelf') void refreshShelf();
-    else if (homeTab === 'notes') void refreshNotebooks();
-    else void Promise.all([refreshShelf(), refreshNotebooks(), loadStats()]);
+    if (homeTab === 'notes') void refreshNotebooks();
+    else void refreshShelf();
   };
   const refreshing =
-    homeTab === 'shelf'
-      ? loadingShelf
-      : homeTab === 'notes'
-        ? loadingNotebooks
-        : loadingShelf || loadingNotebooks || loadingStats;
+    homeTab === 'notes' ? loadingNotebooks : loadingShelf;
 
   const searchHeader = searchOpen ? (
     <View style={[styles.searchHeader, { paddingTop: insets.top + 10 }]}>
@@ -524,7 +516,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                 ListEmptyComponent={<EmptyMark />}
               />
             ) : homeTab === 'insights' ? (
-              <HomeInsights />
+              <View style={styles.blank} />
             ) : (
               <HomeNotes
                 sort={noteSort}
@@ -621,6 +613,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   fill: {
+    flex: 1,
+  },
+  blank: {
     flex: 1,
   },
   searchHeader: {
