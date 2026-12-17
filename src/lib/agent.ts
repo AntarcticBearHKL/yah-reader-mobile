@@ -44,7 +44,7 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
 13. 书架写操作（添加书、建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group。添加书先用 search_weread_books 或 search_library 找到 bookId，再用 add_shelf_books 加入书架，不要说不能加书；删除书用 delete_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录，不要说不能删书；导入书的上传源文件可能仍由微信读书服务端保留。建组先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多添加、移或删除 40 本。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 delete_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”或“没有工具”。
 14. 如果写工具返回凭据或权限错误，让读者打开「我的 → 书架写权限」扫码启用客户端登录；不要编造成功，也不要反复重试同一个失败请求。
-15. 下载与 AI 摘要已经可以在系统里操作：用户要求下载某本书到本机时调用 download_book；要求给某本书生成/写入摘要时调用 summarize_book（它会生成段总结、章概要和书内摘要并写回书籍，不是只在聊天里说摘要）。summarize_book 会在需要时自动先下载未下载章节；也可以先调用 download_book 再调用 summarize_book。启动摘要后不要谎称已完成，可说明正在后台生成，需要时用 get_summary_status 查询覆盖情况；不要把摘要、下载说成做不到。
+15. 下载与 AI 摘要已经可以在系统里操作：用户要求下载某本书到本机时调用 download_book；要求给某本书生成/写入摘要时调用 summarize_book（它会生成段总结、章概要和书内摘要并写回书籍，不是只在聊天里说摘要）。summarize_book 会在需要时自动先下载未下载章节；也可以先调用 download_book 再调用 summarize_book。用户问下载进度时调用 get_download_status（可传 bookId）；问摘要进度或哪些段落已总结时调用 get_summary_status，能看到实时运行进度和已保存覆盖情况。启动摘要后不要谎称已完成，可说明正在后台生成并报告工具查到的进度；不要把摘要、下载说成做不到。
 16. 用简体中文回答，并使用标准 Markdown：标题、列表、粗体、引用、表格、任务列表、删除线、==高亮==、~下标~、^上标^、$行内公式$、$$块公式$$。短回答优先用段落，不要为了排版堆标题；不要输出 HTML。`;
 
 const PROMPT_LIMIT = 40_000;
@@ -162,12 +162,54 @@ export interface AgentSummaryResult {
   message?: string;
 }
 
+export interface AgentDownloadStatusItem {
+  bookId: string;
+  title: string;
+  status: 'queued' | 'running' | 'done' | 'failed';
+  done: number;
+  total: number;
+  percent: number;
+  error?: string;
+}
+
+export interface AgentDownloadStatusResult {
+  bookId?: string;
+  title?: string;
+  status?: 'idle' | 'partial' | 'queued' | 'running' | 'done' | 'failed';
+  done?: number;
+  total?: number;
+  percent?: number;
+  downloadedChapters?: number;
+  totalChapters?: number;
+  error?: string;
+  jobs: AgentDownloadStatusItem[];
+}
+
+export interface AgentSummaryProgressResult {
+  running: boolean;
+  activeBookId?: string;
+  bookId?: string;
+  title?: string;
+  matchesBook?: boolean;
+  totalChapters: number;
+  doneChapters: number;
+  totalBlocks: number;
+  doneBlocks: number;
+  failedBlocks: number;
+  percent: number;
+  error?: string;
+}
+
 export interface AgentActions {
   downloadBook?: (bookId: string) => Promise<AgentDownloadResult>;
   summarizeBook?: (
     bookId: string,
     options?: { regenerate?: boolean }
   ) => Promise<AgentSummaryResult>;
+  getDownloadStatus?: (bookId?: string) => Promise<AgentDownloadStatusResult>;
+  getSummaryProgress?: (
+    bookId?: string
+  ) => Promise<AgentSummaryProgressResult>;
 }
 
 export interface AgentRunOptions {
@@ -897,6 +939,34 @@ export class AgentRunner {
           message: result.message,
         };
       }
+      case 'get_download_status': {
+        if (!actions?.getDownloadStatus) {
+          return { error: '当前环境没有连接系统下载进度。' };
+        }
+        const statusBookId =
+          typeof args.bookId === 'string' && args.bookId.trim()
+            ? args.bookId.trim()
+            : undefined;
+        const status = await actions.getDownloadStatus(statusBookId);
+        const active = status.jobs.filter(
+          (job) => job.status === 'queued' || job.status === 'running'
+        );
+        return {
+          ...status,
+          activeCount: active.length,
+          message: status.bookId
+            ? status.status === 'running' || status.status === 'queued'
+              ? `《${status.title ?? status.bookId}》正在下载：${status.done ?? 0}/${status.total ?? 0} 章（${status.percent ?? 0}%）`
+              : status.status === 'done'
+                ? `《${status.title ?? status.bookId}》已下载完成：${status.done ?? 0}/${status.total ?? 0} 章`
+                : status.status === 'failed'
+                  ? `《${status.title ?? status.bookId}》下载失败：${status.error ?? '未知错误'}（${status.done ?? 0}/${status.total ?? 0} 章）`
+                  : `《${status.title ?? status.bookId}》当前没有下载任务，本机已缓存 ${status.downloadedChapters ?? 0}/${status.totalChapters ?? 0} 章`
+            : active.length
+              ? `当前有 ${active.length} 个下载任务进行中`
+              : '当前没有正在进行的下载任务',
+        };
+      }
       case 'delete_shelf_group': {
         let groups = shelfGroups;
         try {
@@ -1393,6 +1463,9 @@ export class AgentRunner {
           const marker = await dbGet<{ skipped?: boolean }>(
             `csx:${targetBookId}:${chapterUid}`
           );
+          const liveProgress = await actions?.getSummaryProgress?.(
+            targetBookId
+          );
           return {
             bookId: targetBookId,
             chapterUid,
@@ -1411,6 +1484,7 @@ export class AgentRunner {
             chapterSummaryChars:
               summaries.chapterSummary?.overview?.length ?? 0,
             skipped: Boolean(marker?.skipped),
+            live: liveProgress ?? null,
           };
         }
         const summarized = await summarizedChapterUids(targetBookId);
@@ -1421,6 +1495,9 @@ export class AgentRunner {
             chapterUid: chapter.chapterUid,
             title: chapter.title,
           }));
+        const liveProgress = await actions?.getSummaryProgress?.(
+          targetBookId
+        );
         return {
           bookId: targetBookId,
           title: targetDetail.book.title,
@@ -1429,6 +1506,7 @@ export class AgentRunner {
             summarized.has(chapter.chapterUid)
           ).length,
           missingChapters,
+          live: liveProgress ?? null,
           ...(missingChapters.length
             ? {}
             : { message: '所有章节都已有总结或已标记为短章节。' }),

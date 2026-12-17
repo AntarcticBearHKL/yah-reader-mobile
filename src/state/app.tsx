@@ -29,6 +29,8 @@ import { setBackgroundTask } from '@/lib/backgroundWork';
 import {
   AgentRunner,
   type AgentDownloadResult,
+  type AgentDownloadStatusResult,
+  type AgentSummaryProgressResult,
   type AgentSummaryResult,
 } from '@/lib/agent';
 import { downloadedChapterUids } from '@/lib/chapterCache';
@@ -518,7 +520,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [selectedBookId, setSelectedBookId] = useState<string | undefined>(undefined);
   const [stats, setStats] = useState<ReadingStats | null>(null);
   const [downloads, setDownloads] = useState<BookDownloadState[]>([]);
-  const [aiSummary, setAiSummary] = useState<AiSummaryState>({
+  const [aiSummary, setAiSummaryState] = useState<AiSummaryState>({
     running: false,
     totalChapters: 0,
     doneChapters: 0,
@@ -526,6 +528,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     doneBlocks: 0,
     failedBlocks: 0,
   });
+  const aiSummaryRef = useRef<AiSummaryState>(aiSummary);
+  const setAiSummary = useCallback(
+    (
+      update:
+        | AiSummaryState
+        | ((previous: AiSummaryState) => AiSummaryState)
+    ) => {
+      const next =
+        typeof update === 'function'
+          ? (update as (previous: AiSummaryState) => AiSummaryState)(
+              aiSummaryRef.current
+            )
+          : update;
+      aiSummaryRef.current = next;
+      setAiSummaryState(next);
+    },
+    []
+  );
   const [usageVersion, setUsageVersion] = useState(0);
   const aiRunningRef = useRef(false);
   const aiCancelRef = useRef(false);
@@ -2482,6 +2502,130 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [agentDownloadBook, loadBook, summarizeBook]
   );
 
+  const getAgentDownloadStatus = useCallback(
+    async (bookId?: string): Promise<AgentDownloadStatusResult> => {
+      const jobs = [...downloadJobsRef.current.values()].map((job) => ({
+        bookId: job.bookId,
+        title: job.title,
+        status: job.status as 'queued' | 'running' | 'done' | 'failed',
+        done: job.done,
+        total: job.total,
+        percent:
+          job.total > 0
+            ? Math.min(100, Math.round((job.done / job.total) * 100))
+            : 0,
+        ...(job.error ? { error: job.error } : {}),
+      }));
+      if (!bookId) return { jobs };
+
+      const job = downloadJobsRef.current.get(bookId);
+      const downloaded = await downloadedChapterUids(bookId).catch(
+        () => new Set<number>()
+      );
+      let title = job?.title;
+      let totalChapters = job?.total ?? 0;
+      if (!title || !totalChapters) {
+        const cached = await dbGet<BookDetail>(`book:${bookId}`);
+        const shelfBook = shelfRef.current?.books.find(
+          (item) => item.bookId === bookId
+        );
+        title =
+          title || cached?.book.title || shelfBook?.title || undefined;
+        totalChapters =
+          totalChapters ||
+          cached?.chapters.length ||
+          shelfBook?.chapterCount ||
+          0;
+      }
+      if (job) {
+        const percent =
+          job.total > 0
+            ? Math.min(100, Math.round((job.done / job.total) * 100))
+            : 0;
+        return {
+          bookId,
+          title: job.title || title,
+          status: job.status,
+          done: job.done,
+          total: job.total,
+          percent,
+          downloadedChapters: downloaded.size,
+          totalChapters: job.total || totalChapters,
+          ...(job.error ? { error: job.error } : {}),
+          jobs,
+        };
+      }
+      const downloadedChapters = downloaded.size;
+      const percent =
+        totalChapters > 0
+          ? Math.min(100, Math.round((downloadedChapters / totalChapters) * 100))
+          : 0;
+      return {
+        bookId,
+        title,
+        status:
+          totalChapters > 0 && downloadedChapters >= totalChapters
+            ? 'done'
+            : downloadedChapters > 0
+              ? 'partial'
+              : 'idle',
+        done: downloadedChapters,
+        total: totalChapters,
+        percent,
+        downloadedChapters,
+        totalChapters,
+        jobs,
+      };
+    },
+    []
+  );
+
+  const getAgentSummaryProgress = useCallback(
+    async (bookId?: string): Promise<AgentSummaryProgressResult> => {
+      const current = aiSummaryRef.current;
+      let title: string | undefined;
+      if (current.bookId) {
+        const cached = await dbGet<BookDetail>(`book:${current.bookId}`);
+        title =
+          cached?.book.title ??
+          shelfRef.current?.books.find(
+            (item) => item.bookId === current.bookId
+          )?.title;
+      }
+      const percent =
+        current.totalChapters > 0
+          ? Math.min(
+              100,
+              Math.round(
+                (current.doneChapters / current.totalChapters) * 100
+              )
+            )
+          : current.totalBlocks > 0
+            ? Math.min(
+                100,
+                Math.round((current.doneBlocks / current.totalBlocks) * 100)
+              )
+            : current.bookId && !current.running
+              ? 100
+              : 0;
+      return {
+        running: current.running,
+        activeBookId: current.running ? current.bookId : undefined,
+        bookId: current.bookId,
+        title,
+        matchesBook: bookId ? current.bookId === bookId : true,
+        totalChapters: current.totalChapters,
+        doneChapters: current.doneChapters,
+        totalBlocks: current.totalBlocks,
+        doneBlocks: current.doneBlocks,
+        failedBlocks: current.failedBlocks,
+        percent,
+        ...(current.error ? { error: current.error } : {}),
+      };
+    },
+    []
+  );
+
   const updateReadingProgress = useCallback(
     (bookId: string, chapterUid: number) => {
       const current = detailRef.current;
@@ -2872,6 +3016,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           actions: {
             downloadBook: agentDownloadBook,
             summarizeBook: agentSummarizeBook,
+            getDownloadStatus: getAgentDownloadStatus,
+            getSummaryProgress: getAgentSummaryProgress,
           },
         });
         setAgent((previous) => {
@@ -2897,6 +3043,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       agentDownloadBook,
       agentSummarizeBook,
       clientWriteEnabled,
+      getAgentDownloadStatus,
+      getAgentSummaryProgress,
       loadBook,
       loadNotebooks,
       loadShelf,

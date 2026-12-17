@@ -466,6 +466,20 @@ export const TOOL_META: ToolMeta[] = [
     },
   },
   {
+    name: 'get_download_status',
+    label: '查看下载进度',
+    description:
+      '查看本机书籍下载的实时进度：排队/下载中/已完成/失败、已完成章节 done、总章节 total、百分比 percent；指定 bookId 时还会返回该书已缓存章节数和总章节数。不会启动下载。不传 bookId 可查看所有下载任务和当前活动任务。',
+    group: '阅读',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '要查看进度的 bookId；省略时返回所有下载任务' },
+      },
+    },
+  },
+  {
     name: 'summarize_book',
     label: '生成全书摘要',
     description:
@@ -485,9 +499,9 @@ export const TOOL_META: ToolMeta[] = [
   },
   {
     name: 'get_summary_status',
-    label: '总结覆盖',
+    label: '总结覆盖与进度',
     description:
-      '不返回全文，只返回总结覆盖情况：整本书哪些章有总结，或指定章节有多少段达到总结长度、多少段已有总结、哪些段还缺总结、章概要是否存在。适合回答“哪些段落没总结”。',
+      '查看摘要进度和覆盖情况：整本书哪些章已有总结，或指定章节有多少段达到总结长度、多少段已有总结、哪些段还缺总结、章概要是否存在；同时返回当前后台摘要任务的实时进度（running、doneChapters/totalChapters、doneBlocks/totalBlocks、百分比和错误）。适合回答“摘要进度怎么样”“哪些段落没总结”。',
     group: '阅读',
     defaultEnabled: true,
     parameters: {
