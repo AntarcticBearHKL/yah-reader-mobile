@@ -94,8 +94,8 @@ export function NotebooksView() {
             <Pressable
               onPress={() =>
                 router.push({
-                  pathname: '/book/[id]',
-                  params: { id: item.bookId, tab: 'highlights' },
+                  pathname: '/note/[id]',
+                  params: { id: item.bookId },
                 })
               }
               style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}>

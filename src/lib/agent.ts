@@ -41,7 +41,7 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 9. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
 10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；互不依赖的工具调用可以放在同一轮同时发起（应用会并发执行），有先后依赖的工具必须等上一步成功后再调用（例如先 search_weread_books / add_shelf_books 再加书或移书，先 download_book 完成后再 summarize_book），资料足够后直接给出最终回答。
 11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
-12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。
+12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；搜索笔记用 search_notes / list_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。首页「分析」页的数据用 get_reading_overview；首页「笔记」页的笔记总览、书单和具体笔记用 get_notes_overview / list_notebooks / list_notes。
 13. 书架写操作（添加书、建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group。添加书先用 search_weread_books 或 search_library 找到 bookId，再用 add_shelf_books 加入书架，不要说不能加书；删除书用 delete_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录，不要说不能删书；导入书的上传源文件可能仍由微信读书服务端保留。建组先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多添加、移或删除 40 本。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 delete_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”或“没有工具”。
 14. 如果写工具返回凭据或权限错误，让读者打开「我的 → 书架写权限」扫码启用客户端登录；不要编造成功，也不要反复重试同一个失败请求。
 15. 下载与 AI 摘要已经可以在系统里操作：用户要求下载某本书到本机时调用 download_book；要求给某本书生成/写入摘要时调用 summarize_book（它会生成段总结、章概要和书内摘要并写回书籍，不是只在聊天里说摘要）。summarize_book 会在需要时自动先下载未下载章节；也可以先调用 download_book 再调用 summarize_book。download_book 和 summarize_book 都只是提交任务，调用后立即返回，不会等待整本下载或摘要全部完成；用户问下载进度时调用 get_download_status（可传 bookId），问摘要进度或哪些段落已总结时调用 get_summary_status，能看到实时运行进度和已保存覆盖情况。启动后不要谎称已完成，可说明正在后台执行并报告工具查到的进度；不要把摘要、下载说成做不到。
@@ -65,6 +65,7 @@ const DETAIL_TOOLS = new Set([
   'get_chapters',
   'get_progress',
   'get_my_notes',
+  'list_notes',
   'get_popular_highlights',
   'get_public_reviews',
   'read_chapter_segments',
@@ -222,6 +223,8 @@ export interface AgentActions {
 
 export interface AgentRunOptions {
   bookId?: string;
+  /** Home tab / surface the reader opened the chat from. */
+  surface?: string;
   question: string;
   detail?: BookDetail;
   settings: AppSettings;
@@ -427,6 +430,26 @@ export class AgentRunner {
     lines.push(
       '这是通用对话，不绑定某一本书。用户提到书名时，先用 list_shelf_books、search_library 或 search_weread_books 找到对应 bookId，再调用需要 bookId 的工具；不要默认在聊最近读的那本。'
     );
+    const surfaceLabel =
+      options.surface === 'insights'
+        ? '分析'
+        : options.surface === 'notes'
+          ? '笔记'
+          : options.surface === 'shelf'
+            ? '书架'
+            : '';
+    if (surfaceLabel) {
+      const hint =
+        options.surface === 'insights'
+          ? '优先使用 get_reading_overview / get_reading_stats / get_summary_status / get_download_status'
+          : options.surface === 'notes'
+            ? '优先使用 get_notes_overview / list_notebooks / list_notes / search_notes / search_all_notes / export_notes'
+            : '优先使用 list_shelf_books / get_shelf_groups / add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group / download_book / summarize_book';
+      lines.push('');
+      lines.push(
+        `【当前页面】读者从首页「${surfaceLabel}」标签进入对话，可优先考虑该页相关工具（${hint}），但不要限制回答其他问题。`
+      );
+    }
     lines.push('');
     lines.push('【读者的问题】');
     lines.push(question);
@@ -472,6 +495,71 @@ export class AgentRunner {
     } catch {
       return detail;
     }
+  }
+
+  private matchNotes(
+    source: BookDetail,
+    fallbackTitle: string | undefined,
+    query: string,
+    scope: 'highlights' | 'thoughts' | 'both',
+    limit: number
+  ): Record<string, unknown>[] {
+    const needle = query.toLowerCase();
+    const results: Record<string, unknown>[] = [];
+    const bookTitle = source.book.title || fallbackTitle || '';
+    if (scope !== 'thoughts') {
+      for (const item of source.highlights) {
+        if (results.length >= limit) break;
+        if (!item.markText.toLowerCase().includes(needle)) continue;
+        results.push({
+          type: 'highlight',
+          bookId: source.book.bookId,
+          bookTitle,
+          chapter: item.chapterTitle,
+          text: clip(item.markText, 180),
+          createTime: item.createTime,
+        });
+      }
+    }
+    if (scope !== 'highlights') {
+      for (const item of source.thoughts) {
+        if (results.length >= limit) break;
+        const hay = `${item.abstract ?? ''}\n${item.content ?? ''}`.toLowerCase();
+        if (!hay.includes(needle)) continue;
+        results.push({
+          type: 'thought',
+          bookId: source.book.bookId,
+          bookTitle,
+          chapter: item.chapterName,
+          quote: clip(item.abstract ?? '', 120),
+          text: clip(item.content, 180),
+        });
+      }
+    }
+    return results;
+  }
+
+  private async searchCachedNotes(
+    shelf: Book[],
+    query: string,
+    scope: 'highlights' | 'thoughts' | 'both',
+    limit: number
+  ): Promise<{ searchedBooks: number; results: Record<string, unknown>[] }> {
+    const ordered = [...shelf]
+      .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0))
+      .slice(0, 60);
+    const results: Record<string, unknown>[] = [];
+    let searched = 0;
+    for (const book of ordered) {
+      if (results.length >= limit) break;
+      const detail = await dbGet<BookDetail>(`book:${book.bookId}`);
+      if (!detail) continue;
+      searched += 1;
+      results.push(
+        ...this.matchNotes(detail, book.title, query, scope, limit - results.length)
+      );
+    }
+    return { searchedBooks: searched, results };
   }
 
   private matchKey(text: string): string {
@@ -577,18 +665,80 @@ export class AgentRunner {
         };
       case 'get_my_notes': {
         const limit = Math.max(1, Math.min(120, Number(args.limit) || 40));
+        const notesDetail = await this.detailForNotes(
+          targetBookId,
+          targetDetail
+        );
         return {
-          highlights: targetDetail.highlights.slice(0, limit).map((item) => ({
+          highlights: notesDetail.highlights.slice(0, limit).map((item) => ({
             chapter: item.chapterTitle,
             text: item.markText,
             createTime: item.createTime,
           })),
-          thoughts: targetDetail.thoughts.slice(0, Math.min(40, limit)).map((item) => ({
+          thoughts: notesDetail.thoughts.slice(0, Math.min(40, limit)).map((item) => ({
             chapter: item.chapterName,
             quote: item.abstract,
             content: item.content,
             star: item.star,
           })),
+        };
+      }
+      case 'list_notes': {
+        const keyword = String(args.keyword ?? '').trim().toLowerCase();
+        const limit = Math.max(1, Math.min(120, Number(args.limit) || 40));
+        const type =
+          args.type === 'highlights'
+            ? 'highlights'
+            : args.type === 'thoughts'
+              ? 'thoughts'
+              : 'all';
+        const notesDetail = await this.detailForNotes(
+          targetBookId,
+          targetDetail
+        );
+        const highlights =
+          type === 'thoughts'
+            ? []
+            : notesDetail.highlights
+                .filter(
+                  (item) =>
+                    !keyword || item.markText.toLowerCase().includes(keyword)
+                )
+                .slice(0, limit)
+                .map((item) => ({
+                  chapter: item.chapterTitle,
+                  text: item.markText,
+                  createTime: item.createTime,
+                }));
+        const thoughts =
+          type === 'highlights'
+            ? []
+            : notesDetail.thoughts
+                .filter(
+                  (item) =>
+                    !keyword ||
+                    `${item.abstract ?? ''}\n${item.content}`
+                      .toLowerCase()
+                      .includes(keyword)
+                )
+                .slice(0, limit)
+                .map((item) => ({
+                  chapter: item.chapterName,
+                  quote: item.abstract,
+                  content: item.content,
+                  star: item.star,
+                  createTime: item.createTime,
+                }));
+        return {
+          bookId: targetBookId,
+          title: notesDetail.book.title,
+          author: notesDetail.book.author,
+          keyword: keyword || undefined,
+          type,
+          totalHighlights: notesDetail.highlights.length,
+          totalThoughts: notesDetail.thoughts.length,
+          highlights,
+          thoughts,
         };
       }
       case 'get_popular_highlights':
@@ -1602,10 +1752,78 @@ export class AgentRunner {
               }),
         };
       }
+      case 'get_notes_overview': {
+        const limit = Math.max(1, Math.min(50, Number(args.limit) || 20));
+        const all = await this.weread.fetchNotebooks();
+        const totalHighlights = all.reduce(
+          (sum, item) => sum + (item.noteCount || 0),
+          0
+        );
+        const totalThoughts = all.reduce(
+          (sum, item) => sum + (item.reviewCount || 0),
+          0
+        );
+        const totalBookmarks = all.reduce(
+          (sum, item) => sum + (item.bookmarkCount || 0),
+          0
+        );
+        const topBooks = [...all]
+          .sort(
+            (a, b) =>
+              (b.noteCount || 0) + (b.reviewCount || 0) -
+              ((a.noteCount || 0) + (a.reviewCount || 0))
+          )
+          .slice(0, limit)
+          .map((item) => ({
+            bookId: item.bookId,
+            title: item.book.title,
+            author: item.book.author,
+            highlights: item.noteCount || 0,
+            thoughts: item.reviewCount || 0,
+            bookmarks: item.bookmarkCount || 0,
+            progress: item.readingProgress,
+          }));
+        return {
+          booksWithNotes: all.length,
+          totalHighlights,
+          totalThoughts,
+          totalBookmarks,
+          topBooks,
+        };
+      }
+      case 'list_notebooks': {
+        const keyword = String(args.keyword ?? '').trim().toLowerCase();
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+        const limit = Math.max(1, Math.min(80, Number(args.limit) || 20));
+        const all = await this.weread.fetchNotebooks();
+        const filtered = (
+          keyword
+            ? all.filter(
+                (item) =>
+                  item.book.title.toLowerCase().includes(keyword) ||
+                  item.book.author.toLowerCase().includes(keyword)
+              )
+            : all
+        ).sort((a, b) => (b.sort ?? 0) - (a.sort ?? 0));
+        return {
+          total: filtered.length,
+          offset,
+          limit,
+          books: filtered.slice(offset, offset + limit).map((item) => ({
+            bookId: item.bookId,
+            title: item.book.title,
+            author: item.book.author,
+            highlights: item.noteCount || 0,
+            thoughts: item.reviewCount || 0,
+            bookmarks: item.bookmarkCount || 0,
+            progress: item.readingProgress,
+            markedStatus: item.markedStatus,
+          })),
+        };
+      }
       case 'search_all_notes': {
         const query = String(args.query ?? '').trim();
         if (!query) return { error: 'query 不能为空' };
-        const needle = query.toLowerCase();
         const limit = Math.max(1, Math.min(40, Number(args.limit) || 10));
         const scope =
           args.scope === 'highlights'
@@ -1613,55 +1831,56 @@ export class AgentRunner {
             : args.scope === 'thoughts'
               ? 'thoughts'
               : 'both';
-        const ordered = [...shelf]
-          .sort(
-            (a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0)
-          )
-          .slice(0, 60);
-        const results: Array<Record<string, unknown>> = [];
-        let searched = 0;
-        for (const book of ordered) {
-          if (results.length >= limit) break;
-          const detail = await dbGet<BookDetail>(`book:${book.bookId}`);
-          if (!detail) continue;
-          searched += 1;
-          if (scope !== 'thoughts') {
-            for (const item of detail.highlights) {
-              if (results.length >= limit) break;
-              if (!item.markText.toLowerCase().includes(needle)) continue;
-              results.push({
-                type: 'highlight',
-                bookId: book.bookId,
-                bookTitle: detail.book.title ?? book.title,
-                chapter: item.chapterTitle,
-                text: clip(item.markText, 180),
-                createTime: item.createTime,
-              });
-            }
-          }
-          if (scope !== 'highlights') {
-            for (const item of detail.thoughts) {
-              if (results.length >= limit) break;
-              const hay = `${item.abstract ?? ''}\n${item.content ?? ''}`.toLowerCase();
-              if (!hay.includes(needle)) continue;
-              results.push({
-                type: 'thought',
-                bookId: book.bookId,
-                bookTitle: detail.book.title ?? book.title,
-                chapter: item.chapterName,
-                quote: clip(item.abstract ?? '', 120),
-                text: clip(item.content, 180),
-              });
-            }
-          }
-        }
+        const cached = await this.searchCachedNotes(shelf, query, scope, limit);
         return {
           query,
           scope,
           source: 'cached',
-          searchedBooks: searched,
-          results,
+          searchedBooks: cached.searchedBooks,
+          results: cached.results,
           note: '只搜索本机已缓存详情页的书籍笔记。',
+        };
+      }
+      case 'search_notes': {
+        const query = String(args.query ?? '').trim();
+        if (!query) return { error: 'query 不能为空' };
+        const limit = Math.max(1, Math.min(40, Number(args.limit) || 10));
+        const scope =
+          args.scope === 'highlights'
+            ? 'highlights'
+            : args.scope === 'thoughts'
+              ? 'thoughts'
+              : 'both';
+        const explicitBookId =
+          typeof args.bookId === 'string' ? args.bookId.trim() : '';
+        if (explicitBookId) {
+          const detail = await this.weread.fetchBook(explicitBookId);
+          const source = await this.detailForNotes(explicitBookId, detail);
+          return {
+            query,
+            scope,
+            bookId: explicitBookId,
+            bookTitle: source.book.title,
+            source: 'live',
+            totalHighlights: source.highlights.length,
+            totalThoughts: source.thoughts.length,
+            results: this.matchNotes(
+              source,
+              source.book.title,
+              query,
+              scope,
+              limit
+            ),
+          };
+        }
+        const cached = await this.searchCachedNotes(shelf, query, scope, limit);
+        return {
+          query,
+          scope,
+          source: 'cached',
+          searchedBooks: cached.searchedBooks,
+          results: cached.results,
+          note: '没有指定 bookId，只搜索了本机已缓存详情页的书籍笔记；可以先用 list_notebooks 找到 bookId 再传 bookId 搜索完整笔记。',
         };
       }
       case 'compare_highlights': {
@@ -1804,6 +2023,75 @@ export class AgentRunner {
         const stats = await this.weread.fetchReadingStats(mode);
         if (!stats) return { error: '阅读统计暂时不可用' };
         return stats;
+      }
+      case 'get_reading_overview': {
+        const allowed = new Set(['weekly', 'monthly', 'annually', 'overall']);
+        const rawMode = String(args.mode ?? 'monthly');
+        const mode = allowed.has(rawMode) ? rawMode : 'monthly';
+        let stats = null;
+        try {
+          stats = await this.weread.fetchReadingStats(mode);
+        } catch {
+          stats = null;
+        }
+        const total = shelf.length;
+        const finished = shelf.filter(
+          (book) => book.finishReading || (book.progress ?? 0) >= 100
+        ).length;
+        const reading = shelf.filter(
+          (book) =>
+            !book.finishReading &&
+            (book.progress ?? 0) < 100 &&
+            ((book.progress ?? 0) > 0 || Boolean(book.readUpdateTime))
+        ).length;
+        const categoryMap = new Map<string, number>();
+        for (const book of shelf) {
+          const key = book.category?.trim() || '未分类';
+          categoryMap.set(key, (categoryMap.get(key) ?? 0) + 1);
+        }
+        const categories = [...categoryMap.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 8)
+          .map(([name, count]) => ({ name, count }));
+        const recent = [...shelf]
+          .sort(
+            (a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0)
+          )
+          .slice(0, 8)
+          .map((book) => ({
+            bookId: book.bookId,
+            title: book.title,
+            author: book.author,
+            progress: book.progress,
+            finished: book.finishReading || (book.progress ?? 0) >= 100,
+          }));
+        return {
+          mode,
+          reading: stats
+            ? {
+                totalReadTime: stats.totalReadTime,
+                readDays: stats.readDays,
+                dayAverageReadTime: stats.dayAverageReadTime,
+                compare: stats.compare,
+                readLongest: stats.readLongest.slice(0, 8),
+                preferCategory: stats.preferCategory.slice(0, 6),
+                preferAuthor: stats.preferAuthor.slice(0, 6),
+                readStat: stats.readStat.slice(0, 10),
+                daily: stats.readTimes.slice(-14),
+              }
+            : null,
+          shelf: {
+            total,
+            reading,
+            finished,
+            unread: Math.max(0, total - reading - finished),
+            groups: (shelfGroups ?? []).filter(
+              (group) => group.archiveId !== 1
+            ).length,
+            categories,
+            recent,
+          },
+        };
       }
       case 'search_imported_text': {
         const query = String(args.query ?? '').trim();

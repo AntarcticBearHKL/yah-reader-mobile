@@ -1,4 +1,5 @@
 export type View = 'shelf' | 'reading' | 'notes';
+export type ReadingStatsMode = 'weekly' | 'monthly' | 'annually' | 'overall';
 export type BookFilter = 'all' | 'reading' | 'finished';
 export type AgentPhase = 'idle' | 'syncing' | 'thinking' | 'tools' | 'writing' | 'done' | 'error';
 export type DetailTab = 'chapters' | 'highlights' | 'thoughts';

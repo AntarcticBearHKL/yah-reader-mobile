@@ -24,13 +24,31 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BookListAction } from '@/components/BookListAction';
 import { Cover } from '@/components/Cover';
+import { HomeInsights } from '@/components/HomeInsights';
+import {
+  HomeNotes,
+  NotebookRow,
+  sortNotebooks,
+  type NoteSort,
+} from '@/components/HomeNotes';
 import { TopBlur } from '@/components/TopBlur';
 import { EmptyMark } from '@/components/ui';
 import { isReading } from '@/lib/format';
 import { buildShelfGroupCards, type ShelfGroupCard } from '@/lib/shelfGroups';
 import { colors, fonts, radius, spacing } from '@/lib/theme';
 import { useApp } from '@/state/app';
-import type { Book } from '@/types';
+import type { Book, Notebook } from '@/types';
+
+type HomeTab = 'shelf' | 'insights' | 'notes';
+
+const HOME_TABS: { key: HomeTab; label: string; kicker: string }[] = [
+  { key: 'shelf', label: '书架', kicker: 'COLLECTION' },
+  { key: 'insights', label: '分析', kicker: 'INSIGHTS' },
+  { key: 'notes', label: '笔记', kicker: 'NOTEBOOKS' },
+];
+
+const NOTES_AI_PROMPT =
+  '请根据我的笔记总览，按主题整理我最近的划线和想法，并告诉我最关注的几个主题。';
 
 function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
   return (
@@ -56,6 +74,54 @@ function BookRow({ book, onPress }: { book: Book; onPress: () => void }) {
     </View>
   );
 }
+
+const HomeSearchRow = memo(function HomeSearchRow({
+  book,
+  index,
+  onPress,
+}: {
+  book: Book;
+  index: number;
+  onPress: () => void;
+}) {
+  const progress = Math.max(
+    0,
+    Math.min(100, Math.round(book.progress ?? 0))
+  );
+  return (
+    <View style={styles.bookRow}>
+      <Pressable
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.homeSearchTap,
+          pressed ? styles.pressed : null,
+        ]}>
+        <View style={styles.homeSearchIndexRail}>
+          <Text style={styles.homeSearchIndex}>
+            {String(index + 1).padStart(2, '0')}
+          </Text>
+        </View>
+        <View style={styles.homeSearchMain}>
+          <Text style={styles.homeSearchTitle} numberOfLines={1}>
+            {book.title}
+          </Text>
+          <Text style={styles.bookMeta} numberOfLines={1}>
+            {book.author}
+            {book.progress !== undefined ? ` · ${progress}%` : ''}
+          </Text>
+          {book.progress !== undefined ? (
+            <View style={styles.homeSearchTrack}>
+              <View
+                style={[styles.homeSearchFill, { width: `${progress}%` }]}
+              />
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+      <BookListAction book={book} />
+    </View>
+  );
+});
 
 const FolderCard = memo(function FolderCard({
   card,
@@ -115,18 +181,77 @@ function folderKey(item: ShelfGroupCard): string {
   return String(item.archiveId);
 }
 
+function HomeHeader({
+  tab,
+  onChange,
+  top,
+}: {
+  tab: HomeTab;
+  onChange: (tab: HomeTab) => void;
+  top: number;
+}) {
+  const active = HOME_TABS.find((item) => item.key === tab) ?? HOME_TABS[0];
+  return (
+    <View style={[styles.homeHeader, { paddingTop: top }]}>
+      <View style={styles.homeTabs}>
+        {HOME_TABS.map((item) => {
+          const selected = item.key === tab;
+          return (
+            <Pressable
+              key={item.key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              onPress={() => onChange(item.key)}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.homeTab,
+                pressed ? styles.pressed : null,
+              ]}>
+              <Text
+                style={[
+                  styles.homeTabText,
+                  selected ? styles.homeTabTextActive : null,
+                ]}>
+                {item.label}
+              </Text>
+              <View
+                style={[
+                  styles.homeTabMark,
+                  selected ? styles.homeTabMarkActive : null,
+                ]}
+              />
+            </Pressable>
+          );
+        })}
+      </View>
+      <View style={styles.homeTitleBlock}>
+        <Text style={styles.homeKicker}>{active.kicker}</Text>
+        <Text style={styles.homeTitle}>{active.label}</Text>
+        <View style={styles.homeRule} />
+      </View>
+    </View>
+  );
+}
+
 export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   const {
     shelf,
     loadingShelf,
     loadBook,
+    notebooks,
+    loadingNotebooks,
+    loadingStats,
+    loadStats,
     searchOpen,
     setSearchOpen,
     refreshShelf,
+    refreshNotebooks,
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
+  const [homeTab, setHomeTab] = useState<HomeTab>('shelf');
+  const [noteSort, setNoteSort] = useState<NoteSort>('recent');
   const blurTarget = useRef<ViewInstance>(null);
 
   // The home screen is the app root: swallow Android back/gesture-back so it
@@ -149,7 +274,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     }, [mode, searchOpen, setSearchOpen])
   );
 
-  const books = shelf?.books ?? [];
+  const books = useMemo(() => shelf?.books ?? [], [shelf]);
   const groupCards = useMemo(() => buildShelfGroupCards(shelf), [shelf]);
   const cards = useMemo<ShelfGroupCard[]>(() => {
     if (groupCards.length) return groupCards;
@@ -177,6 +302,17 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
       )
       .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0));
   }, [books, mode, query]);
+  const noteBooks = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const filtered = needle
+      ? notebooks.filter(
+          (item) =>
+            item.book.title.toLowerCase().includes(needle) ||
+            item.book.author.toLowerCase().includes(needle)
+        )
+      : notebooks;
+    return sortNotebooks(filtered, noteSort);
+  }, [noteSort, notebooks, query]);
 
   const openBook = (book: Book) => {
     void loadBook(book.bookId);
@@ -193,12 +329,48 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     [router]
   );
 
+  const openNotebook = useCallback(
+    (item: Notebook) => {
+      router.push({ pathname: '/note/[id]', params: { id: item.bookId } });
+    },
+    [router]
+  );
+
+  const askNotesAi = useCallback(() => {
+    setSearchOpen(false);
+    router.push({
+      pathname: '/ai',
+      params: { surface: 'notes', draft: NOTES_AI_PROMPT },
+    });
+  }, [router, setSearchOpen]);
+
+  const changeTab = useCallback(
+    (next: HomeTab) => {
+      setHomeTab(next);
+      setSearchOpen(false);
+      setQuery('');
+    },
+    [setSearchOpen]
+  );
+
   const renderFolder = useCallback(
     ({ item, index }: { item: ShelfGroupCard; index: number }) => (
       <FolderCard card={item} index={index} onPress={openGroup} />
     ),
     [openGroup]
   );
+
+  const refreshActive = () => {
+    if (homeTab === 'shelf') void refreshShelf();
+    else if (homeTab === 'notes') void refreshNotebooks();
+    else void Promise.all([refreshShelf(), refreshNotebooks(), loadStats()]);
+  };
+  const refreshing =
+    homeTab === 'shelf'
+      ? loadingShelf
+      : homeTab === 'notes'
+        ? loadingNotebooks
+        : loadingShelf || loadingNotebooks || loadingStats;
 
   const searchHeader = searchOpen ? (
     <View style={[styles.searchHeader, { paddingTop: insets.top + 10 }]}>
@@ -210,7 +382,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
           style={styles.searchInput}
           autoFocus
           spellCheck={false}
-          placeholder=""
+          placeholder={homeTab === 'notes' ? '搜索笔记书名或作者' : ''}
           placeholderTextColor={colors.faint}
         />
         <Pressable
@@ -225,15 +397,17 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
     </View>
   ) : null;
 
-  if (loadingShelf && !shelf) {
+  if (
+    mode === 'shelf' &&
+    homeTab === 'shelf' &&
+    loadingShelf &&
+    !shelf &&
+    !searchOpen
+  ) {
     return (
       <View style={styles.root}>
-        {searchHeader}
-        <View
-          style={[
-            styles.skeletonGrid,
-            { paddingTop: searchOpen ? 2 : insets.top + 12 },
-          ]}>
+        <HomeHeader tab={homeTab} onChange={changeTab} top={insets.top + 10} />
+        <View style={styles.skeletonGrid}>
           {[0, 1, 2, 3].map((index) => (
             <View key={index} style={styles.skeletonFolder} />
           ))}
@@ -245,17 +419,14 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   return (
     <View style={styles.root}>
       <BlurTargetView ref={blurTarget} collapsable={false} style={styles.fill}>
-        {searchOpen || mode === 'reading' ? (
+        {mode === 'reading' ? (
           <>
             {searchHeader}
             <FlatList
               data={allBooks}
               keyExtractor={(item) => item.bookId}
               renderItem={({ item }) => (
-                <BookRow
-                  book={item}
-                  onPress={() => openBook(item)}
-                />
+                <BookRow book={item} onPress={() => openBook(item)} />
               )}
               contentContainerStyle={[
                 styles.list,
@@ -272,50 +443,101 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               ListEmptyComponent={<EmptyMark />}
             />
           </>
+        ) : searchOpen ? (
+          <>
+            {searchHeader}
+            {homeTab === 'notes' ? (
+              <FlatList
+                data={noteBooks}
+                keyExtractor={(item) => item.bookId}
+                renderItem={({ item, index }) => (
+                  <NotebookRow
+                    item={item}
+                    index={index}
+                    onPress={openNotebook}
+                  />
+                )}
+                contentContainerStyle={[
+                  styles.list,
+                  {
+                    paddingTop: 2,
+                    paddingBottom: insets.bottom + 28,
+                    flexGrow: noteBooks.length ? 0 : 1,
+                  },
+                ]}
+                showsVerticalScrollIndicator={false}
+                initialNumToRender={16}
+                maxToRenderPerBatch={16}
+                windowSize={9}
+                ListEmptyComponent={<EmptyMark />}
+              />
+            ) : (
+              <FlatList
+                data={allBooks}
+                keyExtractor={(item) => item.bookId}
+                renderItem={({ item, index }) => (
+                  <HomeSearchRow
+                    book={item}
+                    index={index}
+                    onPress={() => openBook(item)}
+                  />
+                )}
+                contentContainerStyle={[
+                  styles.list,
+                  {
+                    paddingTop: 2,
+                    paddingBottom: insets.bottom + 28,
+                    flexGrow: allBooks.length ? 0 : 1,
+                  },
+                ]}
+                showsVerticalScrollIndicator={false}
+                initialNumToRender={16}
+                maxToRenderPerBatch={16}
+                windowSize={9}
+                ListEmptyComponent={<EmptyMark />}
+              />
+            )}
+          </>
         ) : (
-          <FlatList
-            data={cards}
-            keyExtractor={folderKey}
-            renderItem={renderFolder}
-            ItemSeparatorComponent={FolderSeparator}
-            contentContainerStyle={[
-              styles.home,
-              {
-                paddingTop: insets.top + 12,
-                paddingBottom: Math.max(insets.bottom + 28, 40),
-                flexGrow: cards.length ? 0 : 1,
-              },
-            ]}
-            showsVerticalScrollIndicator={false}
-            initialNumToRender={4}
-            maxToRenderPerBatch={4}
-            updateCellsBatchingPeriod={40}
-            windowSize={5}
-            removeClippedSubviews
-            ListEmptyComponent={<EmptyMark />}
-            ListHeaderComponent={
-              cards.length ? (
-                <View style={styles.homeHeader}>
-                  <View style={styles.homeTitleBlock}>
-                    <Text style={styles.homeKicker}>COLLECTION</Text>
-                    <Text style={styles.homeTitle}>书架</Text>
-                    <View style={styles.homeRule} />
-                  </View>
-                  <View style={styles.homeStats}>
-                    <View style={styles.homeStat}>
-                      <Text style={styles.homeStatValue}>{cards.length}</Text>
-                      <Text style={styles.homeStatLabel}>分组</Text>
-                    </View>
-                    <View style={styles.homeStatDivider} />
-                    <View style={styles.homeStat}>
-                      <Text style={styles.homeStatValue}>{books.length}</Text>
-                      <Text style={styles.homeStatLabel}>藏书</Text>
-                    </View>
-                  </View>
-                </View>
-              ) : undefined
-            }
-          />
+          <>
+            <HomeHeader
+              tab={homeTab}
+              onChange={changeTab}
+              top={insets.top + 10}
+            />
+            {homeTab === 'shelf' ? (
+              <FlatList
+                data={cards}
+                keyExtractor={folderKey}
+                renderItem={renderFolder}
+                ItemSeparatorComponent={FolderSeparator}
+                contentContainerStyle={[
+                  styles.home,
+                  {
+                    paddingTop: 4,
+                    paddingBottom: Math.max(insets.bottom + 28, 40),
+                    flexGrow: cards.length ? 0 : 1,
+                  },
+                ]}
+                showsVerticalScrollIndicator={false}
+                initialNumToRender={4}
+                maxToRenderPerBatch={4}
+                updateCellsBatchingPeriod={40}
+                windowSize={5}
+                removeClippedSubviews
+                ListEmptyComponent={<EmptyMark />}
+              />
+            ) : homeTab === 'insights' ? (
+              <HomeInsights />
+            ) : (
+              <HomeNotes
+                sort={noteSort}
+                onSortChange={setNoteSort}
+                onOpenNotebook={openNotebook}
+                onAskAi={askNotesAi}
+              />
+            )}
+          </>
         )}
       </BlurTargetView>
       <TopBlur target={blurTarget} color={colors.background} />
@@ -331,7 +553,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
             accessibilityLabel="AI"
             onPress={() => {
               setSearchOpen(false);
-              router.push('/ai');
+              router.push({ pathname: '/ai', params: { surface: homeTab } });
             }}
             style={({ pressed }) => [
               styles.sideButton,
@@ -346,7 +568,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="搜索书籍"
+            accessibilityLabel="搜索"
             onPress={() => {
               setQuery('');
               setSearchOpen(true);
@@ -360,13 +582,13 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="刷新书架"
-            onPress={() => void refreshShelf()}
+            accessibilityLabel="刷新"
+            onPress={refreshActive}
             style={({ pressed }) => [
               styles.sideButton,
               pressed ? styles.pressed : null,
             ]}>
-            {loadingShelf ? (
+            {refreshing ? (
               <ActivityIndicator size="small" color={colors.accentDeep} />
             ) : (
               <RefreshCw
@@ -434,16 +656,43 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.three,
   },
   homeHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    paddingBottom: 14,
-    marginBottom: 16,
+    paddingHorizontal: spacing.three,
+    paddingBottom: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.line,
   },
+  homeTabs: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 24,
+  },
+  homeTab: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  homeTabText: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 15,
+    lineHeight: 21,
+    letterSpacing: 0.4,
+  },
+  homeTabTextActive: {
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+  },
+  homeTabMark: {
+    width: 16,
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: 'transparent',
+  },
+  homeTabMarkActive: {
+    backgroundColor: colors.accentDeep,
+  },
   homeTitleBlock: {
-    flexShrink: 1,
+    marginTop: 8,
+    alignSelf: 'flex-start',
   },
   homeKicker: {
     color: colors.accentDeep,
@@ -465,35 +714,6 @@ const styles = StyleSheet.create({
     borderRadius: 1.5,
     marginTop: 4,
     backgroundColor: colors.accentDeep,
-  },
-  homeStats: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingBottom: 4,
-  },
-  homeStat: {
-    alignItems: 'flex-end',
-    gap: 1,
-  },
-  homeStatValue: {
-    color: colors.text,
-    fontFamily: fonts.mono,
-    fontSize: 17,
-    lineHeight: 20,
-    letterSpacing: -0.4,
-  },
-  homeStatLabel: {
-    color: colors.faint,
-    fontFamily: fonts.regular,
-    fontSize: 9,
-    lineHeight: 12,
-    letterSpacing: 0.8,
-  },
-  homeStatDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 28,
-    backgroundColor: colors.lineStrong,
   },
   folderSeparator: {
     height: StyleSheet.hairlineWidth,
@@ -589,6 +809,49 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 10.5,
   },
+  homeSearchTap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    minWidth: 0,
+    paddingVertical: 10,
+  },
+  homeSearchIndexRail: {
+    width: 36,
+    marginRight: 10,
+    alignSelf: 'stretch',
+    justifyContent: 'center',
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderRightColor: colors.lineStrong,
+  },
+  homeSearchIndex: {
+    color: colors.accentDeep,
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    lineHeight: 14,
+    letterSpacing: 1,
+  },
+  homeSearchMain: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  homeSearchTitle: {
+    color: colors.text,
+    fontFamily: fonts.regular,
+    fontSize: 14.5,
+    lineHeight: 20,
+  },
+  homeSearchTrack: {
+    marginTop: 3,
+    height: 2,
+    backgroundColor: colors.line,
+    overflow: 'hidden',
+  },
+  homeSearchFill: {
+    height: '100%',
+    backgroundColor: colors.accent,
+  },
   sideActions: {
     position: 'absolute',
     right: 12,
@@ -622,6 +885,7 @@ const styles = StyleSheet.create({
   },
   skeletonGrid: {
     paddingHorizontal: spacing.three,
+    paddingTop: 12,
     gap: 12,
   },
   skeletonFolder: {

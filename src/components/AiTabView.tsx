@@ -1,6 +1,6 @@
 import { BlurTargetView } from 'expo-blur';
 import { Image } from 'expo-image';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowUp,
   ChevronDown,
@@ -712,11 +712,46 @@ function UserTurn({ message }: { message: AgentMessage }) {
   );
 }
 
+const SURFACE_LABELS: Record<string, string> = {
+  shelf: '书架',
+  insights: '分析',
+  notes: '笔记',
+};
+
+const SURFACE_PROMPTS: Record<string, string[]> = {
+  shelf: [
+    '我读到哪了？',
+    '书架里有什么书？',
+    '帮我搜一本讲设计史的书',
+    '最近有什么值得读的？',
+  ],
+  insights: [
+    '帮我分析这个月的阅读情况',
+    '我最近读书有什么变化？',
+    '哪本书我读得最久？',
+    '接下来该读哪本？',
+  ],
+  notes: [
+    '帮我按主题整理我的笔记',
+    '我划得最多的书是哪本？',
+    '找找我关于成长的笔记',
+    '这个月记了多少条想法？',
+  ],
+};
+
 export function AiTabView() {
   const { agent, openAgent, ask, newChat, closeAgent } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const [draft, setDraft] = useState('');
+  const params = useLocalSearchParams<{ surface?: string; draft?: string }>();
+  const surface =
+    typeof params.surface === 'string' && SURFACE_LABELS[params.surface]
+      ? params.surface
+      : 'shelf';
+  const surfaceLabel = SURFACE_LABELS[surface];
+  const [draft, setDraft] = useState(() =>
+    typeof params.draft === 'string' ? params.draft : ''
+  );
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const scrollRef = useRef<any>(null);
   const scrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -783,7 +818,7 @@ export function AiTabView() {
     const question = draft.trim();
     if (!question || agent.running) return;
     setDraft('');
-    void ask(question);
+    void ask(question, surface);
   };
 
   const startNewChat = () => {
@@ -844,6 +879,9 @@ export function AiTabView() {
           ]}>
           <View style={styles.homeCenter}>
             <Text style={styles.homeBrand}>WeRead</Text>
+            <Text style={styles.surfaceLine}>
+              首页「{surfaceLabel}」 · 已带入当前标签上下文
+            </Text>
             <Text style={styles.homeHint}>
               可以聊书架上的任何书，也可以让它搜书、查资料、整理笔记。
             </Text>
@@ -876,16 +914,12 @@ export function AiTabView() {
               </Pressable>
             </View>
             <View style={styles.suggestions}>
-              {[
-                '我读到哪了？',
-                '书架里有什么书？',
-                '帮我搜一本讲设计史的书',
-                '最近有什么值得读的？',
-              ].map((prompt) => (
+              {(SURFACE_PROMPTS[surface] ?? SURFACE_PROMPTS.shelf).map(
+                (prompt) => (
                 <Pressable
                   key={prompt}
                   onPress={() => {
-                    if (!agent.running) void ask(prompt);
+                    if (!agent.running) void ask(prompt, surface);
                   }}
                   style={({ pressed }) => [
                     styles.suggestion,
@@ -893,7 +927,8 @@ export function AiTabView() {
                   ]}>
                   <Text style={styles.suggestionText}>{prompt}</Text>
                 </Pressable>
-              ))}
+                )
+              )}
             </View>
           </View>
         </View>
@@ -923,6 +958,9 @@ export function AiTabView() {
             ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}>
+            <Text style={styles.surfaceLine}>
+              本次对话来自首页「{surfaceLabel}」
+            </Text>
             <TraceCard
               title="系统提示词"
               tone="system"
@@ -1026,6 +1064,14 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     maxWidth: 330,
     alignSelf: 'center',
+  },
+  surfaceLine: {
+    color: colors.accentDeep,
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    lineHeight: 14,
+    letterSpacing: 0.5,
+    textAlign: 'center',
   },
   homeBox: {
     flexDirection: 'row',

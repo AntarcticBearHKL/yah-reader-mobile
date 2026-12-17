@@ -84,6 +84,7 @@ import type {
   ImportedBookMeta,
   Notebook,
   ReadingStats,
+  ReadingStatsMode,
   SettingsPatch,
   SettingsView,
   ShelfSnapshot,
@@ -298,6 +299,7 @@ interface AppContextValue {
   detailLoading: boolean;
   selectedBookId?: string;
   stats: ReadingStats | null;
+  loadingStats: boolean;
   agent: AgentState;
   agentOpen: boolean;
   agentBook?: Book;
@@ -350,14 +352,14 @@ interface AppContextValue {
   updateSettings(patch: SettingsPatch): Promise<SettingsView>;
   clearLlmKey(): Promise<void>;
   refreshWereadKey(): Promise<void>;
-  loadStats(): Promise<void>;
+  loadStats(mode?: ReadingStatsMode): Promise<void>;
   addCustomFont(font: CustomFont): Promise<void>;
   removeCustomFont(key: string): Promise<void>;
   applyCustomFont(key: string): Promise<void>;
   openAgent(): Promise<void>;
   selectAgentBook(bookId: string): Promise<void>;
   closeAgent(): void;
-  ask(question: string): Promise<void>;
+  ask(question: string, surface?: string): Promise<void>;
   startCoReading(): Promise<void>;
   clearChat(): Promise<void>;
   chatHistory: ChatHistoryEntry[];
@@ -519,6 +521,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedBookId, setSelectedBookId] = useState<string | undefined>(undefined);
   const [stats, setStats] = useState<ReadingStats | null>(null);
+  const [loadingStats, setLoadingStats] = useState(false);
   const [downloads, setDownloads] = useState<BookDownloadState[]>([]);
   const [aiSummary, setAiSummaryState] = useState<AiSummaryState>({
     running: false,
@@ -671,7 +674,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const downloadPendingRef = useRef(new Set<string>());
   const downloadRunningRef = useRef(0);
   const pumpDownloadsRef = useRef<() => void>(() => undefined);
-  const statsLoadingRef = useRef(false);
+  const statsLoadingRef = useRef<Set<string>>(new Set());
 
   const publishDownloads = useCallback(() => {
     const jobs = [...downloadJobsRef.current.values()];
@@ -1507,6 +1510,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         savedNotebooks,
         savedStatus,
         savedCustomFonts,
+        savedStats,
         wKey,
         lKey,
       ] = await Promise.all([
@@ -1516,6 +1520,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         dbGet<Notebook[]>('notebooks'),
         dbGet<WeReadStatus>('status'),
         dbGet<CustomFont[]>('customFonts'),
+        dbGet<ReadingStats>('readingStats:monthly'),
         SecureStore.getItemAsync(WEREAD_KEY),
         SecureStore.getItemAsync(LLM_KEY),
       ]);
@@ -1575,6 +1580,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         notebooksRef.current = cachedNotebooks;
         setNotebooksState(cachedNotebooks);
       }
+      if (savedStats) setStats(savedStats);
       const loggedIn = Boolean(wKey) || Boolean(savedStatus?.loggedIn);
       const nextStatus: WeReadStatus = {
         loggedIn,
@@ -1650,6 +1656,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       dbDelete('notebooks'),
       dbDelete('profile'),
       dbDelete('status'),
+      dbDeletePrefix('readingStats:'),
     ]);
     await Promise.all([
       dbDeletePrefix('book:'),
@@ -2958,15 +2965,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [setStatus, weread]);
 
-  const loadStats = useCallback(async () => {
-    if (statsLoadingRef.current) return;
-    statsLoadingRef.current = true;
-    try {
-      setStats(await weread.fetchReadingStats('monthly'));
-    } finally {
-      statsLoadingRef.current = false;
-    }
-  }, [weread]);
+  const loadStats = useCallback(
+    async (mode: ReadingStatsMode = 'monthly') => {
+      if (statsLoadingRef.current.has(mode)) return;
+      statsLoadingRef.current.add(mode);
+      setLoadingStats(true);
+      const cacheKey = `readingStats:${mode}`;
+      try {
+        const cached = await dbGet<ReadingStats>(cacheKey);
+        if (cached) {
+          setStats((previous) =>
+            previous && previous.mode === cached.mode && previous.updatedAt >= cached.updatedAt
+              ? previous
+              : cached
+          );
+        }
+        const next = await weread.fetchReadingStats(mode);
+        if (next) {
+          const normalized = { ...next, mode };
+          setStats(normalized);
+          await dbSet(cacheKey, normalized);
+        }
+      } catch (error) {
+        console.log(
+          '[stats] load failed',
+          error instanceof Error ? error.message : String(error)
+        );
+      } finally {
+        statsLoadingRef.current.delete(mode);
+        if (!statsLoadingRef.current.size) setLoadingStats(false);
+      }
+    },
+    [weread]
+  );
 
   const selectAgentBook = useCallback(
     async (bookId: string) => {
@@ -3003,7 +3034,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const closeAgent = useCallback(() => setAgentOpen(false), []);
 
   const ask = useCallback(
-    async (question: string) => {
+    async (question: string, surface?: string) => {
       if (agentRef.current.running) return;
       const bookId = agentRef.current.bookId;
       const chatKey = bookId ? `messages:${bookId}` : CHAT_MESSAGES_KEY;
@@ -3107,6 +3138,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         const final = await runner.run({
           bookId,
+          surface: bookId ? undefined : surface,
           question: clean,
           detail,
           settings: settingsRef.current,
@@ -3292,6 +3324,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       detailLoading,
       selectedBookId,
       stats,
+      loadingStats,
       agent,
       agentOpen,
       agentBook,
@@ -3393,6 +3426,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       loadStats,
       loadingNotebooks,
       loadingShelf,
+      loadingStats,
       login,
       loginBusy,
       loginDebug,

@@ -311,6 +311,24 @@ export const TOOL_META: ToolMeta[] = [
     },
   },
   {
+    name: 'get_reading_overview',
+    label: '分析页总览',
+    description:
+      '一次返回首页「分析」页需要的结构化数据：阅读统计（本月/本周/本年/总计时长、天数、日均、最久阅读书、偏好分类/作者、近期每日时长）和书架构成（藏书总数、在读、读完、分组、分类分布、最近阅读）。回答阅读趋势、习惯分析、下一步读什么时优先调用。',
+    group: '阅读',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['weekly', 'monthly', 'annually', 'overall'],
+          description: '统计周期，默认 monthly',
+        },
+      },
+    },
+  },
+  {
     name: 'search_imported_text',
     label: '搜索导入正文',
     description:
@@ -537,6 +555,82 @@ export const TOOL_META: ToolMeta[] = [
           description: '是否包含划线和想法，默认 true',
         },
       },
+    },
+  },
+  {
+    name: 'get_notes_overview',
+    label: '笔记总览',
+    description:
+      '读取读者微信读书账号的笔记总览：有笔记的书籍数量、划线/想法/书签总条数，以及笔记最多的书目。用于首页「笔记」页和回答“我有多少笔记”“哪本书笔记最多”。',
+    group: '笔记',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: '最多返回多少本笔记最多的书，默认 20，最多 50' },
+      },
+    },
+  },
+  {
+    name: 'list_notebooks',
+    label: '笔记书目列表',
+    description:
+      '分页列出读者有笔记的书籍（笔记本）：返回 bookId、书名、作者、划线条数 noteCount、想法条数 reviewCount、书签数 bookmarks、阅读进度。可按书名/作者关键词筛选，适合按书查看或定位笔记。',
+    group: '笔记',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        keyword: { type: 'string', description: '可选：按书名或作者筛选' },
+        offset: { type: 'number', description: '从第几本开始，默认 0' },
+        limit: { type: 'number', description: '每页返回多少本，默认 20，最多 80' },
+      },
+    },
+  },
+  {
+    name: 'list_notes',
+    label: '查看书籍笔记',
+    description:
+      '读取某本书里属于读者本人的划线和想法，可按关键词和类型筛选；会按需拉取该书完整笔记。拿到 bookId 后可查看并整理具体笔记，跨书缓存搜索用 search_all_notes。',
+    group: '笔记',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookId: { type: 'string', description: '书籍 ID；省略时使用当前书' },
+        keyword: { type: 'string', description: '可选：按划线文本或想法内容筛选' },
+        type: {
+          type: 'string',
+          enum: ['all', 'highlights', 'thoughts'],
+          description: '筛选类型，默认 all',
+        },
+        limit: { type: 'number', description: '每类最多返回多少条，默认 40，最多 120' },
+      },
+    },
+  },
+  {
+    name: 'search_notes',
+    label: '搜索笔记',
+    description:
+      '按关键词搜索读者的划线和想法。不传 bookId 时搜索本机已缓存详情的书（也可以先用 list_notebooks 找到 bookId 再传 bookId 拉取该书完整笔记搜索）；返回书名、章节、原文和想法。',
+    group: '笔记',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '要搜索的关键词' },
+        bookId: {
+          type: 'string',
+          description: '可选：只在这本书里搜索，会拉取该书完整笔记',
+        },
+        scope: {
+          type: 'string',
+          enum: ['highlights', 'thoughts', 'both'],
+          description: '搜索划线、想法或两者，默认 both',
+        },
+        limit: { type: 'number', description: '最多返回多少条，默认 10，最多 40' },
+      },
+      required: ['query'],
     },
   },
   {
