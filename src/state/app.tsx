@@ -93,6 +93,7 @@ import type {
 
 const WEREAD_KEY = 'yah.weread.key';
 const LLM_KEY = 'yah.llm.key';
+const LLM_DEFAULT_APPLIED_KEY = 'yah.llm.default-applied';
 const CLIENT_WEB_LINKED_KEY = 'yah.weread.clientWebLinked';
 
 /**
@@ -1529,6 +1530,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         savedStats,
         wKey,
         lKey,
+        appliedLlmDefault,
       ] = await Promise.all([
         dbGet<AppSettings>('settings'),
         dbGet<Profile>('profile'),
@@ -1539,6 +1541,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         dbGet<ReadingStats>('readingStats:monthly'),
         SecureStore.getItemAsync(WEREAD_KEY),
         SecureStore.getItemAsync(LLM_KEY),
+        SecureStore.getItemAsync(LLM_DEFAULT_APPLIED_KEY),
       ]);
       if (!alive) return;
 
@@ -1578,9 +1581,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
           () => undefined
         );
       }
-      if (!effectiveLlmKey && DEFAULT_LLM_KEY) {
+      if (DEFAULT_LLM_KEY && appliedLlmDefault !== DEFAULT_LLM_KEY) {
+        // The build embeds the current OpenCode key. Apply it whenever the
+        // bundled key changes so existing installs do not keep using an older
+        // stored key.
         effectiveLlmKey = DEFAULT_LLM_KEY;
-        await SecureStore.setItemAsync(LLM_KEY, DEFAULT_LLM_KEY).catch(() => undefined);
+        await SecureStore.setItemAsync(LLM_KEY, DEFAULT_LLM_KEY).catch(
+          () => undefined
+        );
+        await SecureStore.setItemAsync(
+          LLM_DEFAULT_APPLIED_KEY,
+          DEFAULT_LLM_KEY
+        ).catch(() => undefined);
+      } else if (!effectiveLlmKey && DEFAULT_LLM_KEY) {
+        effectiveLlmKey = DEFAULT_LLM_KEY;
+        await SecureStore.setItemAsync(LLM_KEY, DEFAULT_LLM_KEY).catch(
+          () => undefined
+        );
+        await SecureStore.setItemAsync(
+          LLM_DEFAULT_APPLIED_KEY,
+          DEFAULT_LLM_KEY
+        ).catch(() => undefined);
       }
       llmKeyRef.current = effectiveLlmKey;
       setLlmKey(effectiveLlmKey);
