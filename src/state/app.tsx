@@ -394,6 +394,8 @@ const SUMMARY_CONCURRENCY = 6;
 const SUMMARY_BATCH_SIZE = 8;
 const SUMMARY_CANCELLED = Symbol('summary-cancelled');
 const MAX_DOWNLOAD_CONCURRENCY = 4;
+const CHAPTER_DOWNLOAD_WORKERS = 6;
+const CHAPTER_DOWNLOAD_RETRIES = 2;
 
 type DownloadJob = {
   bookId: string;
@@ -674,9 +676,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const downloadPendingRef = useRef(new Set<string>());
   const downloadRunningRef = useRef(0);
   const pumpDownloadsRef = useRef<() => void>(() => undefined);
+  const downloadPublishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
   const statsLoadingRef = useRef<Set<string>>(new Set());
 
-  const publishDownloads = useCallback(() => {
+  const publishDownloadsNow = useCallback(() => {
     const jobs = [...downloadJobsRef.current.values()];
     setDownloads(
       jobs.map((job) => ({
@@ -706,6 +711,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       text: queued ? `${detail} · 排队 ${queued} 本` : detail,
     });
   }, []);
+
+  // Chapter completions arrive in bursts when downloads run in parallel; a
+  // short trailing publish keeps the progress UI fresh without re-rendering
+  // the whole app once per chapter.
+  const publishDownloads = useCallback(() => {
+    if (downloadPublishTimerRef.current) return;
+    downloadPublishTimerRef.current = setTimeout(() => {
+      downloadPublishTimerRef.current = null;
+      publishDownloadsNow();
+    }, 120);
+  }, [publishDownloadsNow]);
 
   const cancelDownloads = useCallback(() => {
     for (const job of downloadJobsRef.current.values()) job.active = false;
@@ -1830,14 +1846,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const segmented = { ...source, blocks: segmentChapter(images.blocks) };
         if (segmented.blocks.length) {
           await dbSet(key, segmented);
-          if (images.complete) {
-            await dbSet(`imgs:${bookId}:${chapterUid}`, {
-              done: true,
-              updatedAt: Date.now(),
-            });
-          } else {
-            await dbDelete(`imgs:${bookId}:${chapterUid}`);
-          }
+          // The chapter text is cached even when some remote image could not
+          // be fetched. Mark it downloaded so one broken illustration does not
+          // pin the whole book at N-1/N forever; reading the chapter later
+          // retries any missing image in the background.
+          await dbSet(`imgs:${bookId}:${chapterUid}`, {
+            done: true,
+            imagesComplete: images.complete,
+            updatedAt: Date.now(),
+          });
         }
         return segmented;
       })();
@@ -2265,25 +2282,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (job: DownloadJob) => {
       job.status = 'running';
       publishDownloads();
-      let cursor = 0;
-      const run = async () => {
-        while (job.active) {
-          const index = cursor;
-          cursor += 1;
-          if (index >= job.pending.length) return;
-          const chapter = job.pending[index];
-          try {
-            await getChapter(job.bookId, chapter.chapterUid, job.readerLink);
-            if (!job.active) return;
-            job.done += 1;
-            publishDownloads();
-          } catch {
-            // Keep going; a failed chapter stays pending for the next run.
+      const runRound = async (chapters: Chapter[]) => {
+        let cursor = 0;
+        const failed: Chapter[] = [];
+        const worker = async () => {
+          while (job.active) {
+            const index = cursor;
+            cursor += 1;
+            if (index >= chapters.length) return;
+            const chapter = chapters[index];
+            try {
+              await getChapter(job.bookId, chapter.chapterUid, job.readerLink);
+              if (!job.active) return;
+              job.done += 1;
+              publishDownloads();
+            } catch {
+              failed.push(chapter);
+            }
           }
-          await delay(450);
-        }
+        };
+        const workers = Math.max(
+          1,
+          Math.min(CHAPTER_DOWNLOAD_WORKERS, chapters.length)
+        );
+        await Promise.all(Array.from({ length: workers }, () => worker()));
+        return failed;
       };
-      await Promise.all([run(), run()]);
+
+      let failed = await runRound(job.pending);
+      for (
+        let attempt = 0;
+        attempt < CHAPTER_DOWNLOAD_RETRIES && job.active && failed.length;
+        attempt += 1
+      ) {
+        await delay(400 + attempt * 600);
+        if (!job.active) return;
+        failed = await runRound(failed);
+      }
       if (!job.active) return;
       const finalDownloaded = await downloadedChapterUids(job.bookId);
       job.done = job.chapters.filter((chapter) =>
