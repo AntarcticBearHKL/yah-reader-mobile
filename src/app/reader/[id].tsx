@@ -255,6 +255,8 @@ export default function ReaderScreen() {
   }, [chapterParam, chapters]);
 
   const index = chapters.findIndex((item) => item.chapterUid === uid);
+  const canPrevious = index > 0;
+  const canNext = index >= 0 && index < chapters.length - 1;
   const chapter = index >= 0 ? chapters[index] : undefined;
   const rangeStartIndex = aiRange.start
     ? chapters.findIndex((item) => item.chapterUid === aiRange.start)
@@ -1370,26 +1372,22 @@ export default function ReaderScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="上一章"
-            onPress={atTop && index > 0 ? goPrevious : undefined}
-            disabled={!(atTop && index > 0)}
+            onPress={canPrevious ? goPrevious : undefined}
+            disabled={!canPrevious}
             style={({ pressed }) => [
               styles.sideButton,
               { backgroundColor: palette.paper, borderColor: palette.line },
-              atTop && index > 0 ? styles.sideButtonActive : null,
               pressed ? styles.pressed : null,
             ]}>
             <ChevronLeft
               size={21}
-              color={atTop && index > 0 ? colors.accentDeep : palette.faint}
+              color={canPrevious ? palette.text : palette.faint}
               strokeWidth={1.9}
             />
             <Text
               style={[
                 styles.sideLabel,
-                {
-                  color:
-                    atTop && index > 0 ? colors.accentDeep : palette.faint,
-                },
+                { color: canPrevious ? palette.soft : palette.faint },
               ]}>
               上一章
             </Text>
@@ -1421,36 +1419,22 @@ export default function ReaderScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="下一章"
-            onPress={
-              atBottom && index < chapters.length - 1 ? goNext : undefined
-            }
-            disabled={!(atBottom && index < chapters.length - 1)}
+            onPress={canNext ? goNext : undefined}
+            disabled={!canNext}
             style={({ pressed }) => [
               styles.sideButton,
               { backgroundColor: palette.paper, borderColor: palette.line },
-              atBottom && index < chapters.length - 1
-                ? styles.sideButtonActive
-                : null,
               pressed ? styles.pressed : null,
             ]}>
             <ChevronRight
               size={21}
-              color={
-                atBottom && index < chapters.length - 1
-                  ? colors.accentDeep
-                  : palette.faint
-              }
+              color={canNext ? palette.text : palette.faint}
               strokeWidth={1.9}
             />
             <Text
               style={[
                 styles.sideLabel,
-                {
-                  color:
-                    atBottom && index < chapters.length - 1
-                      ? colors.accentDeep
-                      : palette.faint,
-                },
+                { color: canNext ? palette.soft : palette.faint },
               ]}>
               下一章
             </Text>
@@ -1660,9 +1644,6 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 4 },
     elevation: 6,
-  },
-  sideButtonActive: {
-    backgroundColor: colors.selected,
   },
   sideLabel: {
     fontFamily: fonts.regular,
