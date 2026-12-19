@@ -2225,7 +2225,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               await runBatch(batch.slice(middle));
               return;
             }
-            failedBlocks += 1;
+            // Missing drafts are counted from persisted summaries below, so
+            // a failed call never inflates progress or completion.
           }
         };
 
@@ -2239,63 +2240,88 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         if (batches.length) await Promise.all(batches);
 
-        if (!aiCancelRef.current) {
-          const existingChapter = regenerate
-            ? null
-            : await dbGet<ChapterSummary>(`cs:${bookId}:${chapter.chapterUid}`);
-          if (regenerate || !existingChapter?.overview || newSummaryCount > 0) {
-            const summaries: BlockSummaryDraft[] = [];
-            for (const block of targets) {
-              if (!block.blockId) continue;
-              const saved = await dbGet<BlockSummary>(
-                `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
-              );
-              if (saved && saved.blockHash === block.blockHash && saved.gist) {
-                summaries.push({
-                  blockId: saved.blockId,
-                  gist: saved.gist,
-                });
-              }
+        if (aiCancelRef.current) return;
+
+        // Trust only persisted summaries for progress: failed or partial LLM
+        // calls must not advance chapter progress or completion.
+        let missingBlocks = 0;
+        for (const block of targets) {
+          if (!block.blockId || !block.blockHash) continue;
+          const saved = await dbGet<BlockSummary>(
+            `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
+          );
+          if (!saved || saved.blockHash !== block.blockHash || !saved.gist) {
+            missingBlocks += 1;
+          }
+        }
+        if (missingBlocks > 0) {
+          failedBlocks += missingBlocks;
+          publishProgress();
+          return;
+        }
+
+        const existingChapter = regenerate
+          ? null
+          : await dbGet<ChapterSummary>(`cs:${bookId}:${chapter.chapterUid}`);
+        if (regenerate || !existingChapter?.overview || newSummaryCount > 0) {
+          const summaries: BlockSummaryDraft[] = [];
+          for (const block of targets) {
+            if (!block.blockId) continue;
+            const saved = await dbGet<BlockSummary>(
+              `bs:${bookId}:${chapter.chapterUid}:${block.blockId}`
+            );
+            if (saved && saved.blockHash === block.blockHash && saved.gist) {
+              summaries.push({
+                blockId: saved.blockId,
+                gist: saved.gist,
+              });
             }
-            if (summaries.length) {
-              try {
-                const result = await limit(async () => {
-                  if (aiCancelRef.current) throw SUMMARY_CANCELLED;
-                  return summarizeChapterWithLlm(
-                    chapter.title,
-                    summaries,
-                    settingsRef.current.llm,
-                    apiKey,
-                    {
-                      onUsage: (usage) =>
-                        recordUsage('summary', bookId, usage),
-                    }
-                  );
-                });
-                const chapterSummary: ChapterSummary = {
-                  overview: result.draft.overview,
-                  updatedAt: Date.now(),
-                };
-                await dbSet(`cs:${bookId}:${chapter.chapterUid}`, chapterSummary);
-                await dbDelete(`csx:${bookId}:${chapter.chapterUid}`);
-              } catch (error) {
-                if (error === SUMMARY_CANCELLED) return;
-                if (
-                  error instanceof LlmError &&
-                  (error.status === 401 || error.status === 403)
-                ) {
-                  fatalError = `模型 API Key 无效或已过期，请在「我的 → 模型」重新填写（${error.message}）`;
-                  aiCancelRef.current = true;
-                  return;
-                }
-                failedBlocks += 1;
+          }
+          if (summaries.length) {
+            try {
+              const result = await limit(async () => {
+                if (aiCancelRef.current) throw SUMMARY_CANCELLED;
+                return summarizeChapterWithLlm(
+                  chapter.title,
+                  summaries,
+                  settingsRef.current.llm,
+                  apiKey,
+                  {
+                    onUsage: (usage) =>
+                      recordUsage('summary', bookId, usage),
+                  }
+                );
+              });
+              const chapterSummary: ChapterSummary = {
+                overview: result.draft.overview,
+                updatedAt: Date.now(),
+              };
+              await dbSet(`cs:${bookId}:${chapter.chapterUid}`, chapterSummary);
+              await dbDelete(`csx:${bookId}:${chapter.chapterUid}`);
+            } catch (error) {
+              if (error === SUMMARY_CANCELLED) return;
+              if (
+                error instanceof LlmError &&
+                (error.status === 401 || error.status === 403)
+              ) {
+                fatalError = `模型 API Key 无效或已过期，请在「我的 → 模型」重新填写（${error.message}）`;
+                aiCancelRef.current = true;
+                return;
               }
+              failedBlocks += 1;
             }
           }
         }
 
         if (aiCancelRef.current) return;
-        finishChapter();
+        const chapterSummary = await dbGet<ChapterSummary>(
+          `cs:${bookId}:${chapter.chapterUid}`
+        );
+        if (chapterSummary?.overview) {
+          finishChapter();
+        } else {
+          publishProgress();
+        }
       };
 
       let cursor = 0;
