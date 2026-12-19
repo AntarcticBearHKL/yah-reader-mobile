@@ -281,18 +281,15 @@ export default function ReaderScreen() {
     setBlockSummaries({});
     void dbGet<AiBookState>(`ai:${id}`).then((state) => {
       if (!alive) return;
-      if (
-        state &&
-        (state.startChapterUid !== undefined ||
-          state.endChapterUid !== undefined)
-      ) {
+      const enabled = Boolean(state?.enabled);
+      aiModeRef.current = enabled;
+      setAiMode(enabled);
+      if (state && (state.startChapterUid !== undefined || state.endChapterUid !== undefined)) {
         setAiRange({
           start: state.startChapterUid,
           end: state.endChapterUid,
         });
       }
-      aiModeRef.current = false;
-      setAiMode(false);
       setAiBootReady(true);
     });
     return () => {
@@ -538,6 +535,14 @@ export default function ReaderScreen() {
     setExpandedBlocks(new Set());
     setChapterSummary(null);
     setBlockSummaries({});
+    if (book?.bookId) {
+      void dbSet(`ai:${book.bookId}`, {
+        enabled: next,
+        startChapterUid: aiRange.start,
+        endChapterUid: aiRange.end,
+        updatedAt: Date.now(),
+      } satisfies AiBookState);
+    }
   };
 
   const goNext = () => {
