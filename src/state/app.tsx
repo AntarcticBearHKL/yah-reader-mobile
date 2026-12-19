@@ -20,7 +20,7 @@ import { dbDelete, dbDeletePrefix, dbGet, dbKeys, dbSet } from '@/lib/db';
 import {
   getImportMeta,
   importBookText,
-  readImportedChapter,
+  readImportedChapterBlocks,
   removeImport as removeImportFile,
 } from '@/lib/import';
 import { deleteFontFile } from '@/lib/googleFonts';
@@ -1938,26 +1938,152 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       aiRunningRef.current = true;
       aiCancelRef.current = false;
+      let totalChapters = 0;
+      let doneChapters = 0;
+      let totalBlocks = 0;
+      let doneBlocks = 0;
+      let failedBlocks = 0;
+      let fatalError: string | undefined;
+      const finishRun = (error?: string) => {
+        aiRunningRef.current = false;
+        setAiSummary((previous) => ({
+          ...previous,
+          running: false,
+          totalChapters,
+          doneChapters,
+          totalBlocks,
+          doneBlocks,
+          failedBlocks,
+          error:
+            error ??
+            fatalError ??
+            (aiCancelRef.current
+              ? '已取消总结。'
+              : failedBlocks > 0
+                ? `${failedBlocks} 段总结失败，重新开始会跳过已成功的段落。`
+                : undefined),
+        }));
+        void setBackgroundTask('summary', null);
+      };
       setAiSummary({
         running: true,
         bookId,
-        totalChapters: selected.length,
+        totalChapters: 0,
         doneChapters: 0,
         totalBlocks: 0,
         doneBlocks: 0,
         failedBlocks: 0,
       });
-
-      let totalBlocks = 0;
-      let doneBlocks = 0;
-      let failedBlocks = 0;
-      let doneChapters = 0;
-      let fatalError: string | undefined;
       void setBackgroundTask('summary', {
         title: `正在摘要《${detail.book.title}》`,
-        text: `0/${selected.length} 章`,
+        text: '正在分析需要摘要的章节',
       });
+
+      // Only chapters that contain at least one summary-target paragraph take
+      // part in progress. Short/title/image-only chapters are marked skipped
+      // and excluded from both the numerator and the denominator.
+      const loadedImported = detail.book.imported
+        ? await readImportedChapterBlocks(bookId, 40_000).catch(() => null)
+        : null;
+      const importedByIndex = new Map(
+        (loadedImported ?? []).map((item) => [item.index, item.blocks])
+      );
+      const scanChapter = async (chapter: Chapter): Promise<ChapterBlock[]> => {
+        try {
+          const content = await getChapter(
+            bookId,
+            chapter.chapterUid,
+            detail.book.readerLink
+          );
+          if (content.blocks.length) return content.blocks;
+        } catch {
+          // Imported books may still have local text below.
+        }
+        if (detail.book.imported) {
+          const sourceIndex = detail.chapters.findIndex(
+            (item) => item.chapterUid === chapter.chapterUid
+          );
+          if (sourceIndex >= 0) {
+            const blocks =
+              importedByIndex.get(sourceIndex) ??
+              loadedImported?.[sourceIndex]?.blocks;
+            if (blocks?.length) return blocks;
+          }
+        }
+        return [];
+      };
+      const scanLimit = createLimiter(SUMMARY_CONCURRENCY);
+      let scanned: {
+        chapter: Chapter;
+        targets: ChapterBlock[];
+        hasContent: boolean;
+      }[] = [];
+      try {
+        scanned = await Promise.all(
+          selected.map((chapter) =>
+            scanLimit(async () => {
+              if (aiCancelRef.current) {
+                return { chapter, targets: [], hasContent: false };
+              }
+              const blocks = await scanChapter(chapter);
+              return {
+                chapter,
+                targets: blocks.filter(isSummaryTarget),
+                hasContent: blocks.length > 0,
+              };
+            })
+          )
+        );
+      } catch (error) {
+        finishRun(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      if (aiCancelRef.current) {
+        finishRun('已取消总结。');
+        return;
+      }
+
       const budget = maxBlocks > 0 ? maxBlocks : Number.POSITIVE_INFINITY;
+      let remainingBudget = budget;
+      const prepared: { chapter: Chapter; targets: ChapterBlock[] }[] = [];
+      for (const item of scanned) {
+        if (!item.hasContent) {
+          failedBlocks += 1;
+          continue;
+        }
+        if (!item.targets.length) {
+          await dbSet(`csx:${bookId}:${item.chapter.chapterUid}`, {
+            skipped: true,
+            updatedAt: Date.now(),
+          });
+          continue;
+        }
+        if (remainingBudget <= 0) continue;
+        const targets = item.targets.slice(
+          0,
+          Number.isFinite(remainingBudget) ? remainingBudget : undefined
+        );
+        remainingBudget -= targets.length;
+        prepared.push({ chapter: item.chapter, targets });
+      }
+      totalChapters = prepared.length;
+      totalBlocks = prepared.reduce((sum, item) => sum + item.targets.length, 0);
+      setAiSummary((previous) => ({
+        ...previous,
+        totalChapters,
+        doneChapters: 0,
+        totalBlocks,
+        doneBlocks: 0,
+        failedBlocks,
+      }));
+      if (!prepared.length) {
+        finishRun();
+        return;
+      }
+      void setBackgroundTask('summary', {
+        title: `正在摘要《${detail.book.title}》`,
+        text: `0/${totalChapters} 章 · 0/${totalBlocks} 段`,
+      });
 
       const publishProgress = () => {
         setAiSummary((previous) => ({
@@ -1982,70 +2108,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }));
         void setBackgroundTask('summary', {
           title: `正在摘要《${detail.book.title}》`,
-          text: `${Math.min(selected.length, doneChapters)}/${selected.length} 章`,
+          text: `${Math.min(totalChapters, doneChapters)}/${totalChapters} 章`,
         });
       };
 
       const limit = createLimiter(SUMMARY_CONCURRENCY);
 
-      const processChapter = async (chapter: Chapter) => {
+      const processChapter = async (entry: {
+        chapter: Chapter;
+        targets: ChapterBlock[];
+      }) => {
         if (aiCancelRef.current) return;
-        let blocks: ChapterBlock[] = [];
-        try {
-          const content = await getChapter(
-            bookId,
-            chapter.chapterUid,
-            detail.book.readerLink
-          );
-          blocks = content.blocks;
-        } catch {
-          if (detail.book.imported) {
-            const sourceIndex = detail.chapters.findIndex(
-              (item) => item.chapterUid === chapter.chapterUid
-            );
-            const imported =
-              sourceIndex >= 0
-                ? await readImportedChapter(bookId, sourceIndex, 40_000).catch(
-                    () => null
-                  )
-                : null;
-            if (imported?.text) {
-              blocks = segmentChapter(
-                imported.text
-                  .split(/\n{2,}/)
-                  .map((text) => text.trim())
-                  .filter(Boolean)
-                  .map((text) => ({ type: 'p' as const, text }))
-              );
-            }
-          }
-        }
-        if (aiCancelRef.current) return;
-        if (!blocks.length) {
-          failedBlocks += 1;
-          finishChapter();
-          return;
-        }
-
-        const remaining = Number.isFinite(budget)
-          ? Math.max(0, budget - totalBlocks)
-          : Number.POSITIVE_INFINITY;
-        const allTargets = blocks.filter(isSummaryTarget);
-        const targets = allTargets.slice(
-          0,
-          Number.isFinite(remaining) ? remaining : undefined
-        );
-        if (!targets.length) {
-          if (!allTargets.length) {
-            await dbSet(`csx:${bookId}:${chapter.chapterUid}`, {
-              skipped: true,
-              updatedAt: Date.now(),
-            });
-          }
-          finishChapter();
-          return;
-        }
-        totalBlocks += targets.length;
+        const { chapter, targets } = entry;
+        if (!targets.length) return;
 
         const missing: ChapterBlock[] = [];
         for (const block of targets) {
@@ -2205,31 +2280,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let cursor = 0;
       const worker = async () => {
         while (!aiCancelRef.current) {
-          if (totalBlocks >= budget) return;
           const index = cursor;
           cursor += 1;
-          if (index >= selected.length) return;
-          await processChapter(selected[index]);
+          if (index >= prepared.length) return;
+          await processChapter(prepared[index]);
         }
       };
-      const workerCount = Math.min(SUMMARY_CONCURRENCY, selected.length);
-      await Promise.all(
-        Array.from({ length: workerCount }, () => worker())
-      );
-
-      aiRunningRef.current = false;
-      setAiSummary((previous) => ({
-        ...previous,
-        running: false,
-        error:
-          fatalError ??
-          (aiCancelRef.current
-            ? '已取消总结。'
-            : failedBlocks > 0
-              ? `${failedBlocks} 段总结失败，重新开始会跳过已成功的段落。`
-              : undefined),
-      }));
-      void setBackgroundTask('summary', null);
+      const workerCount = Math.min(SUMMARY_CONCURRENCY, prepared.length);
+      try {
+        await Promise.all(
+          Array.from({ length: workerCount }, () => worker())
+        );
+      } catch (error) {
+        finishRun(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      finishRun();
     },
     [getChapter, loadBook, recordUsage]
   );

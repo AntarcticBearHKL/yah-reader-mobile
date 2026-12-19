@@ -123,6 +123,47 @@ export async function summarizedChapterUids(bookId: string): Promise<Set<number>
   return result;
 }
 
+export interface SummaryChapterSets {
+  /** Chapters that have a saved chapter summary (cs:). */
+  summarized: Set<number>;
+  /** Chapters proven to contain no summary targets (csx:). */
+  skipped: Set<number>;
+  /** Chapters with at least one paragraph summary but no chapter summary yet. */
+  partial: Set<number>;
+}
+
+/**
+ * Separates saved summaries, chapters that need no summary at all, and
+ * partially summarized chapters so progress can exclude non-summary parts.
+ */
+export async function readSummaryChapterSets(
+  bookId: string
+): Promise<SummaryChapterSets> {
+  await backfillSkippedChapterMarkers(bookId);
+  const summaryPrefix = `cs:${bookId}:`;
+  const markerPrefix = `csx:${bookId}:`;
+  const blockPrefix = `bs:${bookId}:`;
+  const [summaryKeys, markerKeys, blockKeys] = await Promise.all([
+    dbKeys(summaryPrefix),
+    dbKeys(markerPrefix),
+    dbKeys(blockPrefix),
+  ]);
+  const summarized = uidsFromKeys(summaryPrefix, summaryKeys);
+  const skipped = new Set<number>();
+  for (const uid of uidsFromKeys(markerPrefix, markerKeys)) {
+    if (!summarized.has(uid)) skipped.add(uid);
+  }
+  const partial = new Set<number>();
+  for (const key of blockKeys) {
+    const rest = key.slice(blockPrefix.length);
+    const uid = Number(rest.split(':')[0]);
+    if (Number.isFinite(uid) && !summarized.has(uid) && !skipped.has(uid)) {
+      partial.add(uid);
+    }
+  }
+  return { summarized, skipped, partial };
+}
+
 /**
  * Chapters with at least one cached paragraph summary but no chapter overview
  * yet. A paused summary run leaves these behind, so the TOC can say

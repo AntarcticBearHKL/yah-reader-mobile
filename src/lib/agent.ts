@@ -17,7 +17,10 @@ import type {
   ShelfGroup,
 } from '@/types';
 import { dbGet, dbKeys } from './db';
-import { readChapterSummaries, summarizedChapterUids } from './chapterCache';
+import {
+  readChapterSummaries,
+  readSummaryChapterSets,
+} from './chapterCache';
 import { readImportedChapter, searchImportedText } from './import';
 import { chat, type LlmMessage, type LlmResult, type LlmTool } from './llm';
 import { isSummaryTarget, segmentChapter } from './segment';
@@ -1638,7 +1641,8 @@ export class AgentRunner {
             bookId: targetBookId,
             chapterUid,
             title: this.chapterTitle(targetDetail, chapterUid),
-            totalBlocks: blocks.length,
+            totalBlocks: targets.length,
+            contentBlocks: blocks.length,
             summaryTargets: targets.length,
             summarized: targets.length - missing.length,
             missing: missing.slice(0, 30).map((block) => ({
@@ -1655,9 +1659,16 @@ export class AgentRunner {
             live: liveProgress ?? null,
           };
         }
-        const summarized = await summarizedChapterUids(targetBookId);
-        const missingChapters = targetDetail.chapters
-          .filter((chapter) => !summarized.has(chapter.chapterUid))
+        const summarySets = await readSummaryChapterSets(targetBookId);
+        const skipped = summarySets.skipped;
+        const neededChapters = targetDetail.chapters.filter(
+          (chapter) => !skipped.has(chapter.chapterUid)
+        );
+        const summarizedNeeded = neededChapters.filter((chapter) =>
+          summarySets.summarized.has(chapter.chapterUid)
+        );
+        const missingChapters = neededChapters
+          .filter((chapter) => !summarySets.summarized.has(chapter.chapterUid))
           .slice(0, 50)
           .map((chapter) => ({
             chapterUid: chapter.chapterUid,
@@ -1669,15 +1680,15 @@ export class AgentRunner {
         return {
           bookId: targetBookId,
           title: targetDetail.book.title,
-          totalChapters: targetDetail.chapters.length,
-          summarizedChapters: targetDetail.chapters.filter((chapter) =>
-            summarized.has(chapter.chapterUid)
-          ).length,
+          totalChapters: neededChapters.length,
+          summarizedChapters: summarizedNeeded.length,
+          skippedChapters: skipped.size,
+          bookChapters: targetDetail.chapters.length,
           missingChapters,
           live: liveProgress ?? null,
           ...(missingChapters.length
             ? {}
-            : { message: '所有章节都已有总结或已标记为短章节。' }),
+            : { message: '需要摘要的章节都已总结或被标记为无需摘要。' }),
         };
       }
       case 'get_book_digest': {

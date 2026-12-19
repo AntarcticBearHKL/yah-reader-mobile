@@ -20,8 +20,7 @@ import { Cover } from '@/components/Cover';
 import { EmptyMark, IconButton, SectionLabel } from '@/components/ui';
 import {
   downloadedChapterUids,
-  partiallySummarizedChapterUids,
-  summarizedChapterUids,
+  readSummaryChapterSets,
 } from '@/lib/chapterCache';
 import { dbSet } from '@/lib/db';
 import { formatCount, formatRating, truncate } from '@/lib/format';
@@ -75,6 +74,7 @@ export default function BookScreen() {
   } = useApp();
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
+  const [skippedUids, setSkippedUids] = useState<Set<number>>(() => new Set());
   const [partialUids, setPartialUids] = useState<Set<number>>(() => new Set());
   const [readingSpot, setReadingSpot] = useState<ReadingSpot | null>(null);
   const [bookUsage, setBookUsage] = useState<BookUsage>({
@@ -178,13 +178,13 @@ export default function BookScreen() {
     let alive = true;
     void Promise.all([
       downloadedChapterUids(book.bookId),
-      summarizedChapterUids(book.bookId),
-      partiallySummarizedChapterUids(book.bookId),
-    ]).then(([downloaded, summarized, partial]) => {
+      readSummaryChapterSets(book.bookId),
+    ]).then(([downloaded, summarySets]) => {
       if (!alive) return;
       setDownloadedUids(downloaded);
-      setSummarizedUids(summarized);
-      setPartialUids(partial);
+      setSummarizedUids(summarySets.summarized);
+      setSkippedUids(summarySets.skipped);
+      setPartialUids(summarySets.partial);
     });
     return () => {
       alive = false;
@@ -242,32 +242,40 @@ export default function BookScreen() {
   const downloadTotal = Math.max(chapters.length, bookDownload?.total ?? 0);
   const downloadDone = Math.max(downloadedChapters, bookDownload?.done ?? 0);
   const downloadComplete = downloadTotal > 0 && downloadDone >= downloadTotal;
-  const liveSummarizedChapters =
-    aiSummary.running && aiSummary.bookId === book.bookId
-      ? Math.max(summarizedUids.size, aiSummary.doneChapters)
-      : summarizedUids.size;
-  const partialChapters = Math.max(
-    0,
-    partialUids.size - liveSummarizedChapters
-  );
-  const progressChapters = Math.min(
-    chapters.length,
-    liveSummarizedChapters + partialChapters * 0.5
+  const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
+  // Chapters with no summary-target paragraphs never take part in progress.
+  const summaryNeededChapters = Math.max(0, chapters.length - skippedUids.size);
+  const summarySavedProgress = Math.min(
+    summaryNeededChapters,
+    summarizedUids.size + partialUids.size * 0.5
   );
   const summaryComplete =
-    chapters.length > 0 && liveSummarizedChapters >= chapters.length;
-  const summaryRunning = aiSummary.running && aiSummary.bookId === book.bookId;
+    !summaryRunning &&
+    chapters.length > 0 &&
+    (summaryNeededChapters === 0 ||
+      summarizedUids.size >= summaryNeededChapters);
   const downloadPercent = downloadTotal
     ? Math.min(100, Math.round((downloadDone / downloadTotal) * 100))
     : 0;
-  const summaryPercent = summaryComplete
-    ? 100
-    : chapters.length
+  const summaryPercent = summaryRunning
+    ? aiSummary.totalChapters > 0
       ? Math.min(
           100,
-          Math.round((progressChapters / chapters.length) * 100)
+          Math.round(
+            (aiSummary.doneChapters / aiSummary.totalChapters) * 100
+          )
         )
-      : 0;
+      : 0
+    : summaryComplete
+      ? 100
+      : summaryNeededChapters > 0
+        ? Math.min(
+            100,
+            Math.round(
+              (summarySavedProgress / summaryNeededChapters) * 100
+            )
+          )
+        : 0;
   const toggleDownload = () => {
     if (downloadComplete || preloading || queued) return;
     void downloadBook(book.bookId);
@@ -275,7 +283,7 @@ export default function BookScreen() {
   const showSummaryProgress = () => {
     Alert.alert(
       '正在总结',
-      `${aiSummary.doneChapters}/${aiSummary.totalChapters} 章 · ${summaryPercent}%\n段落 ${aiSummary.doneBlocks}/${aiSummary.totalBlocks || '—'}`,
+      `需摘要 ${aiSummary.doneChapters}/${aiSummary.totalChapters} 章 · ${summaryPercent}%\n摘要段落 ${aiSummary.doneBlocks}/${aiSummary.totalBlocks || '—'}`,
       [
         { text: '取消总结', style: 'destructive', onPress: cancelAiSummary },
         { text: '关闭', style: 'cancel' },

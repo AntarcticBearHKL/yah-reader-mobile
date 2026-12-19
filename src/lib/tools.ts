@@ -519,7 +519,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'get_summary_status',
     label: '总结覆盖与进度',
     description:
-      '查看摘要进度和覆盖情况：整本书哪些章已有总结，或指定章节有多少段达到总结长度、多少段已有总结、哪些段还缺总结、章概要是否存在；同时返回当前后台摘要任务的实时进度（running、doneChapters/totalChapters、doneBlocks/totalBlocks、百分比和错误）。适合回答“摘要进度怎么样”“哪些段落没总结”。',
+      '查看摘要进度和覆盖情况：整本书哪些章需要摘要且已有总结（无需摘要的短章不计入进度统计），或指定章节有多少段达到总结长度、多少段已有总结、哪些段还缺总结、章概要是否存在；同时返回当前后台摘要任务的实时进度（只统计需要摘要的章节和段落：running、doneChapters/totalChapters、doneBlocks/totalBlocks、百分比和错误）。适合回答“摘要进度怎么样”“哪些段落没总结”。',
     group: '阅读',
     defaultEnabled: true,
     parameters: {

@@ -3,8 +3,9 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { strFromU8, unzipSync } from 'fflate';
 
-import type { ImportedBookMeta } from '@/types';
+import type { ChapterBlock, ImportedBookMeta } from '@/types';
 import { dbDelete, dbGet, dbSet } from './db';
+import { segmentChapter } from './segment';
 import { utf8Decode } from './text';
 
 interface ImportedChapter {
@@ -273,6 +274,37 @@ export async function readImportedChapter(
     text: chapter.text.slice(0, Math.max(500, Math.min(40_000, maxChars))),
     total: chapter.text.length,
   };
+}
+
+export interface ImportedChapterBlocks {
+  index: number;
+  title: string;
+  blocks: ChapterBlock[];
+}
+
+/**
+ * Segmented blocks for every imported chapter, loaded once so summary
+ * planning does not re-read the imported book per chapter.
+ */
+export async function readImportedChapterBlocks(
+  bookId: string,
+  maxChars = 40_000
+): Promise<ImportedChapterBlocks[] | null> {
+  const book = await load(bookId);
+  if (!book) return null;
+  const limit = Math.max(500, Math.min(40_000, maxChars));
+  return book.chapters.map((chapter) => ({
+    index: chapter.index,
+    title: chapter.title,
+    blocks: segmentChapter(
+      chapter.text
+        .slice(0, limit)
+        .split(/\n{2,}/)
+        .map((text) => text.trim())
+        .filter(Boolean)
+        .map((text) => ({ type: 'p' as const, text }))
+    ),
+  }));
 }
 
 export async function searchImportedText(
