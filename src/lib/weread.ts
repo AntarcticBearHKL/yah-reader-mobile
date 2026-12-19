@@ -1927,7 +1927,8 @@ export class WereadClient {
   }
 
   async removeBooksFromShelf(
-    bookIds: string[]
+    bookIds: string[],
+    options: { cleanup?: boolean } = {}
   ): Promise<{ shelfResult: any; cleanup: ShelfBookCleanupResult }> {
     const clean = [...new Set(bookIds.map((id) => id.trim()).filter(Boolean))];
     if (!clean.length) throw new WereadError('没有要移除的书');
@@ -1944,7 +1945,17 @@ export class WereadClient {
           shelf.books.some((book) => book.bookId === id)
         );
         if (!remaining.length) {
-          const cleanup = await this.cleanupBooksData(clean);
+          const cleanup =
+            options.cleanup === false
+              ? {
+                  bookmarksDeleted: 0,
+                  reviewsDeleted: 0,
+                  readingRecordsDeleted: 0,
+                  historyDeleted: 0,
+                  localCachesCleared: 0,
+                  errors: [],
+                }
+              : await this.cleanupBooksData(clean);
           return { shelfResult: result, cleanup };
         }
       } catch {

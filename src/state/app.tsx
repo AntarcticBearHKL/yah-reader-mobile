@@ -338,6 +338,7 @@ interface AppContextValue {
   relogin(): void;
   refreshShelf(): Promise<void>;
   refreshNotebooks(): Promise<void>;
+  removeFromShelf(bookId: string): Promise<void>;
   loadBook(bookId: string, force?: boolean, full?: boolean): Promise<BookDetail | null>;
   getChapter(bookId: string, chapterUid: number, readerLink?: string): Promise<ChapterContent>;
   downloadBook(bookId: string): Promise<void>;
@@ -830,6 +831,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     },
     [setNotebooks, weread]
+  );
+
+  const removeFromShelf = useCallback(
+    async (bookId: string) => {
+      const cleanId = bookId.trim();
+      if (!cleanId) return;
+      await weread.removeBooksFromShelf([cleanId], { cleanup: false });
+      const current = shelfRef.current;
+      if (current) {
+        const books = current.books.filter((book) => book.bookId !== cleanId);
+        const removed = current.books.length - books.length;
+        const next: ShelfSnapshot = {
+          ...current,
+          books,
+          total:
+            typeof current.total === 'number' && current.total >= removed
+              ? current.total - removed
+              : books.length,
+          groups: current.groups?.map((group) => ({
+            ...group,
+            bookIds: group.bookIds.filter((id) => id !== cleanId),
+          })),
+        };
+        setShelf(next);
+        await dbSet('shelf', next);
+      }
+      void loadShelf(true, true);
+    },
+    [loadShelf, setShelf, weread]
   );
 
   const finishLogin = useCallback(async (prefetchedKey?: string) => {
@@ -3501,6 +3531,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       relogin,
       refreshShelf: () => loadShelf(true),
       refreshNotebooks: () => loadNotebooks(true),
+      removeFromShelf,
       loadBook,
       getChapter,
       downloadBook,
@@ -3597,6 +3628,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshWereadKey,
       relogin,
       removeCustomFont,
+      removeFromShelf,
       removeImport,
       selectAgentBook,
       selectedBookId,

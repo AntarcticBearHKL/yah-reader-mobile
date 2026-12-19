@@ -1,12 +1,14 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowLeft,
+  BookmarkMinus,
   BookOpen,
   FileText,
   RefreshCw,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Pressable,
   ScrollView,
@@ -71,6 +73,9 @@ export default function BookScreen() {
     settings,
     getBookUsage,
     usageVersion,
+    shelf,
+    removeFromShelf,
+    clientWriteEnabled,
   } = useApp();
   const [downloadedUids, setDownloadedUids] = useState<Set<number>>(() => new Set());
   const [summarizedUids, setSummarizedUids] = useState<Set<number>>(() => new Set());
@@ -82,6 +87,7 @@ export default function BookScreen() {
     chat: EMPTY_USAGE,
   });
   const [summaryStarting, setSummaryStarting] = useState(false);
+  const [removingFromShelf, setRemovingFromShelf] = useState(false);
   const chapterRetryRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -347,6 +353,54 @@ export default function BookScreen() {
     }
   };
 
+  const onShelf = Boolean(
+    shelf?.books.some((item) => item.bookId === book.bookId)
+  );
+  const handleRemoveFromShelf = () => {
+    if (removingFromShelf) return;
+    if (!clientWriteEnabled) {
+      Alert.alert(
+        '需要书架写权限',
+        '取消收藏需要先在「我的 → 书架写权限」扫码启用客户端登录。',
+        [
+          { text: '取消', style: 'cancel' },
+          {
+            text: '去启用',
+            onPress: () => router.push('/client-login'),
+          },
+        ]
+      );
+      return;
+    }
+    Alert.alert(
+      '取消收藏',
+      `把《${book.title}》从书架移出？`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '移出书架',
+          style: 'destructive',
+          onPress: () => {
+            setRemovingFromShelf(true);
+            void removeFromShelf(book.bookId)
+              .then(() => {
+                router.back();
+              })
+              .catch((error) => {
+                Alert.alert(
+                  '取消收藏失败',
+                  error instanceof Error ? error.message : String(error)
+                );
+              })
+              .finally(() => {
+                setRemovingFromShelf(false);
+              });
+          },
+        },
+      ]
+    );
+  };
+
   return (
     <View style={styles.root}>
       <ScrollView
@@ -511,6 +565,27 @@ export default function BookScreen() {
       </ScrollView>
 
       <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+        {onShelf ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="取消收藏"
+            disabled={removingFromShelf}
+            onPress={handleRemoveFromShelf}
+            style={({ pressed }) => [
+              styles.unfavoriteButton,
+              pressed ? styles.pressed : null,
+              removingFromShelf ? styles.unfavoriteDisabled : null,
+            ]}>
+            {removingFromShelf ? (
+              <ActivityIndicator size="small" color={colors.dim} />
+            ) : (
+              <BookmarkMinus size={16} color={colors.dim} strokeWidth={1.8} />
+            )}
+            <Text style={styles.unfavoriteText}>
+              {removingFromShelf ? '处理中…' : '取消收藏'}
+            </Text>
+          </Pressable>
+        ) : null}
         <Pressable
           onPress={() => read()}
           style={({ pressed }) => [styles.readButton, pressed ? styles.pressed : null]}>
@@ -767,6 +842,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexDirection: 'row',
     gap: 8,
+  },
+  unfavoriteButton: {
+    minHeight: 48,
+    paddingHorizontal: 16,
+    borderRadius: 24,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.panel,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 6,
+  },
+  unfavoriteDisabled: {
+    opacity: 0.5,
+  },
+  unfavoriteText: {
+    color: colors.dim,
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    letterSpacing: 0.3,
   },
   readText: {
     color: colors.background,
