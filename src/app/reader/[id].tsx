@@ -281,12 +281,18 @@ export default function ReaderScreen() {
     setBlockSummaries({});
     void dbGet<AiBookState>(`ai:${id}`).then((state) => {
       if (!alive) return;
-      const enabled = Boolean(state?.enabled);
-      aiModeRef.current = enabled;
-      setAiMode(enabled);
-      if (enabled && state) {
-        setAiRange({ start: state.startChapterUid, end: state.endChapterUid });
+      if (
+        state &&
+        (state.startChapterUid !== undefined ||
+          state.endChapterUid !== undefined)
+      ) {
+        setAiRange({
+          start: state.startChapterUid,
+          end: state.endChapterUid,
+        });
       }
+      aiModeRef.current = false;
+      setAiMode(false);
       setAiBootReady(true);
     });
     return () => {
@@ -523,6 +529,15 @@ export default function ReaderScreen() {
         updatedAt: Date.now(),
       } satisfies AiBookState);
     }
+  };
+
+  const setReaderAiMode = (next: boolean) => {
+    if (next === aiModeRef.current) return;
+    aiModeRef.current = next;
+    setAiMode(next);
+    setExpandedBlocks(new Set());
+    setChapterSummary(null);
+    setBlockSummaries({});
   };
 
   const goNext = () => {
@@ -1449,6 +1464,39 @@ export default function ReaderScreen() {
         padded={false}
         showGrabber={false}>
         <View style={styles.toc}>
+          <View style={styles.tocModes}>
+            <Text style={styles.tocModesLabel}>阅读模式</Text>
+            {[
+              { value: false, label: '原文' },
+              { value: true, label: 'AI 摘要' },
+            ].map((item) => {
+              const active = aiMode === item.value;
+              return (
+                <Pressable
+                  key={item.label}
+                  onPress={() => setReaderAiMode(item.value)}
+                  hitSlop={6}
+                  style={styles.tocModeItem}>
+                  <Text
+                    style={[
+                      styles.tocModeText,
+                      active ? styles.tocModeTextActive : null,
+                    ]}>
+                    {item.label}
+                  </Text>
+                  <View
+                    style={[
+                      styles.tocModeMark,
+                      active ? styles.tocModeMarkActive : null,
+                    ]}
+                  />
+                </Pressable>
+              );
+            })}
+            <Text style={styles.tocModeHint}>
+              {aiMode ? '段落显示摘要，点击展开原文' : '完整正文'}
+            </Text>
+          </View>
           <View style={styles.tocSearch}>
             <Search size={14} color={colors.faint} strokeWidth={1.8} />
             <TextInput
@@ -1788,6 +1836,51 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: spacing.three,
     paddingTop: 12,
+  },
+  tocModes: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    paddingHorizontal: 2,
+    paddingBottom: 11,
+    marginBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.line,
+  },
+  tocModesLabel: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 10.5,
+    letterSpacing: 0.6,
+  },
+  tocModeItem: {
+    alignItems: 'center',
+    gap: 3,
+  },
+  tocModeText: {
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 12.5,
+  },
+  tocModeTextActive: {
+    color: colors.accentDeep,
+    fontFamily: fonts.bold,
+  },
+  tocModeMark: {
+    width: 12,
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: 'transparent',
+  },
+  tocModeMarkActive: {
+    backgroundColor: colors.accentDeep,
+  },
+  tocModeHint: {
+    flex: 1,
+    textAlign: 'right',
+    color: colors.faint,
+    fontFamily: fonts.regular,
+    fontSize: 10,
   },
   tocSearch: {
     minHeight: 40,
