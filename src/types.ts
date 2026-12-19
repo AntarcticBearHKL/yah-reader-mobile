@@ -82,6 +82,7 @@ export interface ChapterContent {
   bookId: string;
   chapterUid: number;
   blocks: ChapterBlock[];
+  parseVersion?: number;
 }
 
 export interface BlockSummary {

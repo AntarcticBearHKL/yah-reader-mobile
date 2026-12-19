@@ -17,6 +17,7 @@ import { sha256 } from 'js-sha256';
 import * as SecureStore from 'expo-secure-store';
 import type { WebViewHostHandle } from './bridge';
 import {
+  CHAPTER_PARSE_VERSION,
   encodeReaderId,
   parseChapterBlocks,
   parsePlainTextBlocks,
@@ -584,13 +585,16 @@ export class WereadClient {
             );
           }
         } else {
-          const html = decodeChapterParts(parts);
-          blocks = parseChapterBlocks(html);
+          const decoded = decodeChapterParts(parts);
+          blocks = /<\/?[a-z][^>]*>/i.test(decoded)
+            ? parseChapterBlocks(decoded)
+            : parsePlainTextBlocks(decoded);
         }
         const content: ChapterContent = {
           bookId,
           chapterUid,
           blocks,
+          parseVersion: CHAPTER_PARSE_VERSION,
         };
         this.chapterCache.set(key, { content, at: Date.now() });
         return content;

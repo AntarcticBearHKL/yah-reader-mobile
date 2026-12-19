@@ -34,6 +34,7 @@ import {
   type AgentSummaryResult,
 } from '@/lib/agent';
 import { downloadedChapterUids } from '@/lib/chapterCache';
+import { CHAPTER_PARSE_VERSION } from '@/lib/chapter';
 import { cacheChapterImages } from '@/lib/imageCache';
 import { LlmError } from '@/lib/llm';
 import { isSummaryTarget, segmentChapter } from '@/lib/segment';
@@ -1885,16 +1886,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (existing) return existing;
       const work = (async () => {
         const cached = await dbGet<ChapterContent>(key);
-        const source =
-          cached?.blocks?.length
-            ? cached
-            : await weread.getChapter(bookId, chapterUid, readerLink);
+        const cachedIsCurrent =
+          Boolean(cached?.blocks?.length) &&
+          cached?.parseVersion === CHAPTER_PARSE_VERSION;
+        let source: ChapterContent;
+        let refreshed = false;
+        if (cachedIsCurrent && cached) {
+          source = cached;
+        } else {
+          try {
+            source = await weread.getChapter(bookId, chapterUid, readerLink);
+            refreshed = true;
+          } catch (error) {
+            if (cached?.blocks?.length) {
+              source = cached;
+            } else {
+              throw error;
+            }
+          }
+        }
         const hasRemoteImages = source.blocks.some(
           (block) => block.type === 'img' && /^https?:\/\//i.test(block.src ?? '')
         );
         const cookie = hasRemoteImages ? await weread.cookieHeader() : undefined;
         const images = await cacheChapterImages(source.blocks, cookie);
-        const segmented = { ...source, blocks: segmentChapter(images.blocks) };
+        const segmented: ChapterContent = {
+          ...source,
+          blocks: segmentChapter(images.blocks),
+          parseVersion: refreshed
+            ? CHAPTER_PARSE_VERSION
+            : source.parseVersion,
+        };
         if (segmented.blocks.length) {
           await dbSet(key, segmented);
           // The chapter text is cached even when some remote image could not
@@ -1906,6 +1928,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
             imagesComplete: images.complete,
             updatedAt: Date.now(),
           });
+          if (refreshed) {
+            // Re-parsed content may now contain summary targets; the old
+            // "nothing to summarize" marker is no longer valid.
+            if (segmented.blocks.some(isSummaryTarget)) {
+              await dbDelete(`csx:${bookId}:${chapterUid}`);
+            }
+            await dbDelete(`sumscan:${bookId}`);
+          }
         }
         return segmented;
       })();

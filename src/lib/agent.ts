@@ -17,6 +17,7 @@ import type {
   ShelfGroup,
 } from '@/types';
 import { dbGet, dbKeys } from './db';
+import { CHAPTER_PARSE_VERSION } from './chapter';
 import {
   readChapterSummaries,
   readSummaryChapterSets,
@@ -467,9 +468,11 @@ export class AgentRunner {
     const cached = await dbGet<ChapterContent>(
       `chapter:${bookId}:${chapterUid}`
     );
-    const source = cached?.blocks?.length
-      ? cached
-      : await this.weread.getChapter(bookId, chapterUid, readerLink);
+    const source =
+      cached?.blocks?.length &&
+      cached?.parseVersion === CHAPTER_PARSE_VERSION
+        ? cached
+        : await this.weread.getChapter(bookId, chapterUid, readerLink);
     return segmentChapter(source.blocks).filter((block) => !block.hidden);
   }
 
@@ -1228,7 +1231,8 @@ export class AgentRunner {
           `chapter:${targetBookId}:${chapterUid}`
         );
         const source =
-          cached?.blocks?.length
+          cached?.blocks?.length &&
+          cached?.parseVersion === CHAPTER_PARSE_VERSION
             ? cached
             : await this.weread.getChapter(
                 targetBookId,

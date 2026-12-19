@@ -5,6 +5,12 @@ import type { ChapterBlock } from '@/types';
 import { ORIGIN } from './constants';
 import { utf8Decode } from './text';
 
+/**
+ * Bump whenever block parsing changes so cached chapters are re-parsed from
+ * the server instead of keeping old malformed blocks.
+ */
+export const CHAPTER_PARSE_VERSION = 6;
+
 export class WereadError extends Error {
   status?: number;
   apiName?: string;
@@ -121,7 +127,14 @@ export function parsePlainTextBlocks(text: string): ChapterBlock[] {
 }
 
 export function parseChapterBlocks(html: string): ChapterBlock[] {
-  const body = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? html;
+  // Long chapters can arrive as multiple concatenated XHTML documents (the
+  // reader title page followed by content pages, etc). Keep the body of every
+  // document instead of only the first one.
+  const bodies = Array.from(
+    html.matchAll(/<body[^>]*>([\s\S]*?)<\/body>/gi),
+    (match) => match[1]
+  );
+  const body = bodies.length ? bodies.join('\n\n') : html;
   const marked = body
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')
@@ -129,10 +142,14 @@ export function parseChapterBlocks(html: string): ChapterBlock[] {
     .replace(/<nav[\s\S]*?<\/nav>/gi, '')
     .replace(
       /<h([1-3])[^>]*>([\s\S]*?)<\/h\1>/gi,
-      (_, level: string, inner: string) =>
-        /<img\b/i.test(inner)
-          ? `\n\n${inner}\n\n`
-          : `\n\n[[H${level}:${inner}]]\n\n`
+      (_, level: string, inner: string) => {
+        if (/<img\b/i.test(inner)) return `\n\n${inner}\n\n`;
+        // Strip tags/newlines inside the heading before inserting the marker.
+        // A fixed-width <br> inside a heading must never split the marker
+        // across paragraphs later on.
+        const text = stripHtml(inner);
+        return text ? `\n\n[[H${level}:${text}]]\n\n` : '';
+      }
     )
     .replace(/<img\b[^>]*>/gi, (tag: string) => {
       const src =
