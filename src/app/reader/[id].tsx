@@ -27,6 +27,7 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type GestureResponderEvent,
   type ViewInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -35,7 +36,6 @@ import { AiSummarySheet } from '@/components/AiSummarySheet';
 import { OfficialReader } from '@/components/OfficialReader';
 import { ReaderSettingsSheet } from '@/components/ReaderSettingsSheet';
 import { TopBlur } from '@/components/TopBlur';
-import { JustifiedParagraph } from '@/components/JustifiedParagraph';
 import { Cover } from '@/components/Cover';
 import { IconButton, SheetModal } from '@/components/ui';
 import { webReaderUrl } from '@/lib/chapter';
@@ -92,7 +92,7 @@ export default function ReaderScreen() {
   const { id, chapter: chapterParam } = useLocalSearchParams<{ id: string; chapter?: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { height, width } = useWindowDimensions();
+  const { height } = useWindowDimensions();
   const {
     detail,
     detailLoading,
@@ -173,12 +173,36 @@ export default function ReaderScreen() {
   const summaryAnchorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const positionSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const palette = readerPalettes[settings.reader.theme];
+  const selectionColor =
+    settings.reader.theme === 'night'
+      ? 'rgba(210, 138, 85, 0.5)'
+      : 'rgba(185, 111, 61, 0.35)';
+  const tapTracker = useRef<{ x: number; y: number; at: number } | null>(null);
+  const tapHandlers = (onTap?: () => void) => {
+    if (!onTap) return {};
+    return {
+      onTouchStart: (event: GestureResponderEvent) => {
+        tapTracker.current = {
+          x: event.nativeEvent.pageX,
+          y: event.nativeEvent.pageY,
+          at: Date.now(),
+        };
+      },
+      onTouchEnd: (event: GestureResponderEvent) => {
+        const start = tapTracker.current;
+        tapTracker.current = null;
+        if (!start) return;
+        const dx = Math.abs(event.nativeEvent.pageX - start.x);
+        const dy = Math.abs(event.nativeEvent.pageY - start.y);
+        if (Date.now() - start.at <= 300 && dx <= 10 && dy <= 10) onTap();
+      },
+      onTouchCancel: () => {
+        tapTracker.current = null;
+      },
+    };
+  };
   const readingTop = Math.max(insets.top + 10, settings.reader.marginTop);
-  const textWidth = Math.max(
-    0,
-    width - settings.reader.marginLeft - settings.reader.marginRight
-  );
-  const summaryTextWidth = Math.max(0, textWidth - 10);
+
   const bodyFont = readerFontFamily(settings.reader.font, false, settings.reader.customFont);
   const boldFont = readerFontFamily(settings.reader.font, true, settings.reader.customFont);
   const bodyWeight = readerFontWeight(settings.reader.font);
@@ -1053,8 +1077,10 @@ export default function ReaderScreen() {
           metrics.current.viewport = event.nativeEvent.layout.height;
         }}>
         {chapter ? (
-          <Pressable onPress={toggleDock}>
+          <View {...tapHandlers(toggleDock)}>
             <Text
+              selectable
+              selectionColor={selectionColor}
               style={[
                 styles.chapterTitle,
                 {
@@ -1066,28 +1092,22 @@ export default function ReaderScreen() {
               ]}>
               {chapter.title}
             </Text>
-          </Pressable>
+          </View>
         ) : null}
 
         {aiMode && !loading && !error && chapterInRange && chapterSummary ? (
           <View style={[styles.paragraph, styles.summaryRow]}>
             <View style={[styles.summaryRule, { backgroundColor: palette.faint }]} />
             <View style={styles.summaryBody}>
-              {settings.reader.textAlign === 'justify' ? (
-                <JustifiedParagraph
-                  text={chapterSummary.overview}
-                  width={summaryTextWidth}
-                  textStyle={paragraphTextStyle}
-                />
-              ) : (
-                <Text
-                  style={[
-                    paragraphTextStyle,
-                    { textAlign: settings.reader.textAlign },
-                  ]}>
-                  {chapterSummary.overview}
-                </Text>
-              )}
+              <Text
+                selectable
+                selectionColor={selectionColor}
+                style={[
+                  paragraphTextStyle,
+                  { textAlign: settings.reader.textAlign },
+                ]}>
+                {chapterSummary.overview}
+              </Text>
             </View>
           </View>
         ) : null}
@@ -1128,8 +1148,7 @@ export default function ReaderScreen() {
             </View>
           </View>
         ) : (
-          <Pressable
-            onPress={aiMode ? undefined : toggleDock}
+          <View
             onLayout={(event) => {
               wrapperY.current = event.nativeEvent.layout.y;
               tryRestorePosition();
@@ -1138,20 +1157,23 @@ export default function ReaderScreen() {
               if (blockIndex === skipHeadingIndex || block.hidden) return null;
               if (block.type === 'img') {
                 return block.src ? (
-                  <Image
+                  <Pressable
                     key={`${blockIndex}-${block.src}`}
-                    source={{ uri: block.src }}
-                    style={styles.image}
-                    contentFit="contain"
-                    transition={100}
-                    onLayout={(event) => {
-                      blockRects.current.set(blockIndex, {
-                        y: event.nativeEvent.layout.y,
-                        height: event.nativeEvent.layout.height,
-                      });
-                      tryRestorePosition();
-                    }}
-                  />
+                    onPress={aiMode ? undefined : toggleDock}>
+                    <Image
+                      source={{ uri: block.src }}
+                      style={styles.image}
+                      contentFit="contain"
+                      transition={100}
+                      onLayout={(event) => {
+                        blockRects.current.set(blockIndex, {
+                          y: event.nativeEvent.layout.y,
+                          height: event.nativeEvent.layout.height,
+                        });
+                        tryRestorePosition();
+                      }}
+                    />
+                  </Pressable>
                 ) : null;
               }
               const text = block.text ?? '';
@@ -1164,7 +1186,7 @@ export default function ReaderScreen() {
                       ? settings.reader.fontSize + 2
                       : settings.reader.fontSize + 0.5;
                 return (
-                  <Text
+                  <View
                     key={blockIndex}
                     onLayout={(event) => {
                       blockRects.current.set(blockIndex, {
@@ -1173,22 +1195,25 @@ export default function ReaderScreen() {
                       });
                       tryRestorePosition();
                     }}
-                    onTextLayout={(event) => {
-                      lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
-                      tryRestorePosition();
-                    }}
-                    style={[
-                      styles.heading,
-                      {
+                    style={styles.heading}
+                    {...tapHandlers(aiMode ? undefined : toggleDock)}>
+                    <Text
+                      selectable
+                      selectionColor={selectionColor}
+                      onTextLayout={(event) => {
+                        lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
+                        tryRestorePosition();
+                      }}
+                      style={{
                         color: palette.text,
                         fontFamily: boldFont,
                         fontWeight: boldWeight,
                         fontSize: size,
                         lineHeight: size * 1.5,
-                      },
-                    ]}>
-                    {text}
-                  </Text>
+                      }}>
+                      {text}
+                    </Text>
+                  </View>
                 );
               }
               const paragraphLayout = (event: any) => {
@@ -1211,19 +1236,11 @@ export default function ReaderScreen() {
                       return next;
                     });
                   };
-                  const renderParagraph = (value: string, availableWidth: number) =>
-                    settings.reader.textAlign === 'justify' ? (
-                      <JustifiedParagraph
-                        text={value}
-                        width={availableWidth}
-                        textStyle={paragraphTextStyle}
-                        onLines={(lines) => {
-                          lineMetrics.current.set(blockIndex, lines);
-                          tryRestorePosition();
-                        }}
-                      />
-                    ) : (
+                  const renderParagraph = (value: string) => (
+                    <View {...tapHandlers(toggleExpanded)}>
                       <Text
+                        selectable
+                        selectionColor={selectionColor}
                         onTextLayout={(event) => {
                           lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
                           tryRestorePosition();
@@ -1234,15 +1251,15 @@ export default function ReaderScreen() {
                         ]}>
                         {value}
                       </Text>
-                    );
+                    </View>
+                  );
                   return (
-                    <Pressable
+                    <View
                       key={blockIndex}
-                      onPress={toggleExpanded}
                       onLayout={paragraphLayout}
                       style={styles.paragraph}>
                       {expanded ? (
-                        renderParagraph(text, textWidth)
+                        renderParagraph(text)
                       ) : (
                         <View style={styles.summaryRow}>
                           <View
@@ -1252,51 +1269,40 @@ export default function ReaderScreen() {
                             ]}
                           />
                           <View style={styles.summaryBody}>
-                            {renderParagraph(summary.gist, summaryTextWidth)}
+                            {renderParagraph(summary.gist)}
                           </View>
                         </View>
                       )}
-                    </Pressable>
+                    </View>
                   );
                 }
               }
-              if (settings.reader.textAlign === 'justify') {
-                return (
-                  <JustifiedParagraph
-                    key={blockIndex}
-                    text={text}
-                    width={textWidth}
-                    textStyle={paragraphTextStyle}
-                    containerStyle={styles.paragraph}
-                    onLayout={paragraphLayout}
-                    onLines={(lines) => {
-                      lineMetrics.current.set(blockIndex, lines);
-                      tryRestorePosition();
-                    }}
-                  />
-                );
-              }
               return (
-                <Text
+                <View
                   key={blockIndex}
                   onLayout={paragraphLayout}
-                  onTextLayout={(event) => {
-                    lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
-                    tryRestorePosition();
-                  }}
-                  style={[
-                    styles.paragraph,
-                    paragraphTextStyle,
-                    { textAlign: settings.reader.textAlign },
-                  ]}>
-                  {text}
-                </Text>
+                  style={styles.paragraph}
+                  {...tapHandlers(aiMode ? undefined : toggleDock)}>
+                  <Text
+                    selectable
+                    selectionColor={selectionColor}
+                    onTextLayout={(event) => {
+                      lineMetrics.current.set(blockIndex, event.nativeEvent.lines);
+                      tryRestorePosition();
+                    }}
+                    style={[
+                      paragraphTextStyle,
+                      { textAlign: settings.reader.textAlign },
+                    ]}>
+                    {text}
+                  </Text>
+                </View>
               );
             })}
             {!blocks.length ? (
               <Text style={[styles.empty, { color: palette.faint }]}>—</Text>
             ) : null}
-          </Pressable>
+          </View>
         )}
       </ScrollView>
       </BlurTargetView>
