@@ -19,8 +19,8 @@ const QR_TIMEOUT = 15_000;
 
 const LOGIN_CAPTURE = `
 (function () {
-  if (window.__yahLoginCapture) return;
-  window.__yahLoginCapture = true;
+  if (window.__pagehoundLoginCapture) return;
+  window.__pagehoundLoginCapture = true;
   function send(payload) {
     try {
       window.ReactNativeWebView.postMessage(JSON.stringify(payload));
@@ -62,14 +62,14 @@ const LOGIN_CAPTURE = `
   }
   var originalOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
-    this.__yahLoginUrl = url;
+    this.__pagehoundLoginUrl = url;
     return originalOpen.apply(this, arguments);
   };
   var originalSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (body) {
     var xhr = this;
     xhr.addEventListener('load', function () {
-      inspect(xhr.__yahLoginUrl, xhr.responseText);
+      inspect(xhr.__pagehoundLoginUrl, xhr.responseText);
     });
     return originalSend.apply(this, arguments);
   };
@@ -85,15 +85,15 @@ type Pending = {
 
 const RUNTIME = `
 (function () {
-  window.__yahAborts = window.__yahAborts || {};
-  window.__yahRequest = function (req) {
+  window.__pagehoundAborts = window.__pagehoundAborts || {};
+  window.__pagehoundRequest = function (req) {
     try {
       var headers = Object.assign({
         'Accept': 'application/json, text/plain, */*',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
       }, req.headers || {});
       var controller = new AbortController();
-      window.__yahAborts[req.id] = controller;
+      window.__pagehoundAborts[req.id] = controller;
       var init = {
         method: req.method || 'GET',
         credentials: 'include',
@@ -121,7 +121,7 @@ const RUNTIME = `
           }));
         })
         .finally(function () {
-          delete window.__yahAborts[req.id];
+          delete window.__pagehoundAborts[req.id];
         });
     } catch (error) {
       window.ReactNativeWebView.postMessage(JSON.stringify({
@@ -130,14 +130,14 @@ const RUNTIME = `
     }
   };
 
-  window.__yahAbort = function (id) {
+  window.__pagehoundAbort = function (id) {
     try {
-      var controller = window.__yahAborts[id];
+      var controller = window.__pagehoundAborts[id];
       if (controller) controller.abort();
     } catch (error) {}
   };
 
-  window.__yahUpscale = function (id, dataUrl, size) {
+  window.__pagehoundUpscale = function (id, dataUrl, size) {
     try {
       var image = new Image();
       image.onload = function () {
@@ -173,9 +173,9 @@ const RUNTIME = `
     }
   };
 
-  if (window.__yahQrTimer) clearInterval(window.__yahQrTimer);
-  window.__yahQrLast = '';
-  window.__yahQrTimer = setInterval(function () {
+  if (window.__pagehoundQrTimer) clearInterval(window.__pagehoundQrTimer);
+  window.__pagehoundQrLast = '';
+  window.__pagehoundQrTimer = setInterval(function () {
     try {
       var image = document.querySelector('img.wr_login_modal_qr_img')
         || document.querySelector('.wr_login_modal img[src^="data:image"]')
@@ -189,8 +189,8 @@ const RUNTIME = `
         document.querySelector('.wr_login_modal_qr_overlay')
       );
       var key = source ? source + (expired ? '|expired' : '|live') : '';
-      if (key !== window.__yahQrLast) {
-        window.__yahQrLast = key;
+      if (key !== window.__pagehoundQrLast) {
+        window.__pagehoundQrLast = key;
         if (source) {
           window.ReactNativeWebView.postMessage(JSON.stringify({
             type: 'qr', data: source, expired: expired
@@ -207,7 +207,7 @@ const RUNTIME = `
     }
   }, 700);
 
-  window.__yahRefreshLoginQr = function (id) {
+  window.__pagehoundRefreshLoginQr = function (id) {
     var ok = false;
     try {
       var target = document.querySelector('.wr_login_modal_qr_overlay');
@@ -230,7 +230,7 @@ true;
 
 const CLIENT_RUNTIME = `
 (function () {
-  window.__yahClientRequest = function (req) {
+  window.__pagehoundClientRequest = function (req) {
     var body = {};
     try {
       if (req.body && typeof req.body === 'object') {
@@ -323,7 +323,7 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
         const timer = setTimeout(() => {
           try {
             webview.current?.injectJavaScript(
-              `try { window.__yahAbort && window.__yahAbort(${JSON.stringify(
+              `try { window.__pagehoundAbort && window.__pagehoundAbort(${JSON.stringify(
                 id
               )}); } catch (error) {} true;`
             );
@@ -345,7 +345,7 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
           .replace(/\u2029/g, '\\u2029');
         webview.current.injectJavaScript(RUNTIME);
         webview.current.injectJavaScript(
-          `try { window.__yahRequest(${payload}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'rpc-error', id: ${JSON.stringify(
+          `try { window.__pagehoundRequest(${payload}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'rpc-error', id: ${JSON.stringify(
             id
           )}, message: String(error && error.message || error) })); } true;`
         );
@@ -431,7 +431,7 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
         const timer = setTimeout(() => settle(id, true, false), 6_000);
         pending.current.set(id, { resolve, reject: () => resolve(false), timer });
         webview.current.injectJavaScript(
-          `try { window.__yahRefreshLoginQr(${JSON.stringify(id)}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'login-refresh', id: ${JSON.stringify(
+          `try { window.__pagehoundRefreshLoginQr(${JSON.stringify(id)}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'login-refresh', id: ${JSON.stringify(
             id
           )}, ok: false })); } true;`
         );
@@ -460,7 +460,7 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
           clearTimeout(timer);
           loadWaiters.current = loadWaiters.current.filter((item) => item !== done);
           // onLoadEnd injects the bridge runtime; give the WebView a moment to
-          // evaluate it before the login flow starts using __yahRequest.
+          // evaluate it before the login flow starts using __pagehoundRequest.
           setTimeout(resolve, 900);
         };
         loadWaiters.current.push(done);
@@ -486,7 +486,7 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
         const timer = setTimeout(() => settle(id, false, new BridgeError('二维码处理超时')), QR_TIMEOUT);
         pending.current.set(id, { resolve, reject, timer });
         webview.current.injectJavaScript(
-          `try { window.__yahUpscale(${JSON.stringify(id)}, ${JSON.stringify(
+          `try { window.__pagehoundUpscale(${JSON.stringify(id)}, ${JSON.stringify(
             dataUrl
           )}, ${size}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'rpc-error', id: ${JSON.stringify(
             id
@@ -529,7 +529,7 @@ const WebViewHost = forwardRef<WebViewHostHandle, WebViewHostProps>(function Web
           .replace(/\u2028/g, '\\u2028')
           .replace(/\u2029/g, '\\u2029');
         clientWebview.current.injectJavaScript(
-          `${CLIENT_RUNTIME}\ntry { window.__yahClientRequest(${payload}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'client-error', id: ${JSON.stringify(
+          `${CLIENT_RUNTIME}\ntry { window.__pagehoundClientRequest(${payload}); } catch (error) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'client-error', id: ${JSON.stringify(
             id
           )}, message: String(error && error.message || error) })); } true;`
         );

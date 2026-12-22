@@ -1,4 +1,4 @@
-package com.yah.reader.mobile
+package com.pagehound.reader
 import expo.modules.splashscreen.SplashScreenManager
 
 import android.os.Build

@@ -1,4 +1,4 @@
-package com.yah.reader.mobile
+package com.pagehound.reader
 
 import android.content.Intent
 import android.os.Build

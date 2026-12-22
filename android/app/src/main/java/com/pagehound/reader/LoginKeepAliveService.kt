@@ -1,4 +1,4 @@
-package com.yah.reader.mobile
+package com.pagehound.reader
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -25,7 +25,7 @@ class LoginKeepAliveService : Service() {
 
   override fun onCreate() {
     super.onCreate()
-    val channelId = "yah_login_keepalive"
+    val channelId = "pagehound_login_keepalive"
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       if (manager.getNotificationChannel(channelId) == null) {
@@ -53,8 +53,8 @@ class LoginKeepAliveService : Service() {
         Notification.Builder(this)
       }
     val notification = builder
-      .setContentTitle("YAH 正在等待微信登录")
-      .setContentText("扫码确认后回到 YAH 完成登录")
+      .setContentTitle("寻页正在等待微信登录")
+      .setContentText("扫码确认后回到寻页完成登录")
       .setSmallIcon(android.R.drawable.stat_notify_sync)
       .setOngoing(true)
       .setContentIntent(pending)

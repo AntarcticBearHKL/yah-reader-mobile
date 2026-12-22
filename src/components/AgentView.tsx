@@ -228,7 +228,7 @@ export function AgentView() {
             showsVerticalScrollIndicator={false}>
             {!agent.messages.length ? (
               <View style={styles.markWrap}>
-                <Text style={styles.mark}>阅伴</Text>
+                <Text style={styles.mark}>寻页</Text>
                 <Text style={styles.markHint}>问它关于这本书的任何问题</Text>
                 <View style={styles.suggestions}>
                   {['我读到哪了？', '这一章讲了什么？', '整理我的划线', '这本书的核心是什么？'].map(

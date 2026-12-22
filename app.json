@@ -1,10 +1,10 @@
 {
   "expo": {
-    "name": "阅伴",
-    "slug": "yah-reader-mobile",
+    "name": "寻页",
+    "slug": "pagehound-mobile",
     "version": "0.1.0",
     "orientation": "portrait",
-    "scheme": "yahreader",
+    "scheme": "pagehound",
     "userInterfaceStyle": "light",
     "backgroundColor": "#fbf6ef",
     "newArchEnabled": true,
@@ -14,7 +14,7 @@
       "backgroundColor": "#fbf6ef"
     },
     "android": {
-      "package": "com.yah.reader.mobile",
+      "package": "com.pagehound.reader",
       "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#fbf6ef",
@@ -47,8 +47,8 @@
       [
         "expo-media-library",
         {
-          "photosPermission": "允许 YAH 访问相册以保存二维码。",
-          "savePhotosPermission": "允许 YAH 把二维码保存到相册。",
+          "photosPermission": "允许寻页访问相册以保存二维码。",
+          "savePhotosPermission": "允许寻页把二维码保存到相册。",
           "isAccessMediaLocationEnabled": false
         }
       ],

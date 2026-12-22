@@ -92,10 +92,10 @@ import type {
   WeReadStatus,
 } from '@/types';
 
-const WEREAD_KEY = 'yah.weread.key';
-const LLM_KEY = 'yah.llm.key';
-const LLM_DEFAULT_APPLIED_KEY = 'yah.llm.default-applied';
-const CLIENT_WEB_LINKED_KEY = 'yah.weread.clientWebLinked';
+const WEREAD_KEY = 'pagehound.weread.key';
+const LLM_KEY = 'pagehound.llm.key';
+const LLM_DEFAULT_APPLIED_KEY = 'pagehound.llm.default-applied';
+const CLIENT_WEB_LINKED_KEY = 'pagehound.weread.clientWebLinked';
 
 /**
  * Older builds injected the whole OpenCode credential JSON blob
@@ -126,7 +126,7 @@ const DEFAULT_LLM_KEY = normalizeLlmKey(
   process.env.EXPO_PUBLIC_LLM_API_KEY
 );
 const COOKIE_URL = 'https://weread.qq.com/';
-const PENDING_LOGIN_KEY = 'yah.weread.pending-login';
+const PENDING_LOGIN_KEY = 'pagehound.weread.pending-login';
 const PENDING_LOGIN_TTL = 4 * 60_000;
 
 interface PendingLogin {
@@ -174,7 +174,7 @@ async function markPendingLoginSaved() {
 
 async function importDevelopmentState(): Promise<void> {
   if (!__DEV__ || !FileSystem.documentDirectory) return;
-  const path = `${FileSystem.documentDirectory}yah-debug.json`;
+  const path = `${FileSystem.documentDirectory}pagehound-debug.json`;
   try {
     const info = await FileSystem.getInfoAsync(path);
     if (!info.exists) return;

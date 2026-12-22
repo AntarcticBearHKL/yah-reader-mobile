@@ -513,7 +513,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                 ListEmptyComponent={
                   <EmptyMark
                     label={
-                      homeTab === 'recent' ? '还没有最近阅读' : '阅伴'
+                      homeTab === 'recent' ? '还没有最近阅读' : '寻页'
                     }
                   />
                 }

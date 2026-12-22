@@ -219,8 +219,8 @@ export default function ReaderScreen() {
     if (settings.reader.font !== 'rounded') return;
     let alive = true;
     void Font.loadAsync({
-      'YAHRounded-Regular': require('../../../assets/fonts/ResourceHanRoundedCN-Regular.ttf'),
-      'YAHRounded-Bold': require('../../../assets/fonts/ResourceHanRoundedCN-Bold.ttf'),
+      'PageHoundRounded-Regular': require('../../../assets/fonts/ResourceHanRoundedCN-Regular.ttf'),
+      'PageHoundRounded-Bold': require('../../../assets/fonts/ResourceHanRoundedCN-Bold.ttf'),
     })
       .then(() => {
         if (alive) setRoundedFontsReady((value) => value + 1);

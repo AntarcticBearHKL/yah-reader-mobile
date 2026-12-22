@@ -37,7 +37,7 @@
         <action android:name="android.intent.action.VIEW"/>
         <category android:name="android.intent.category.DEFAULT"/>
         <category android:name="android.intent.category.BROWSABLE"/>
-        <data android:scheme="yahreader"/>
+        <data android:scheme="pagehound"/>
       </intent-filter>
     </activity>
     <service android:name=".LoginKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>

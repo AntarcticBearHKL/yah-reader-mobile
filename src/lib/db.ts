@@ -7,7 +7,7 @@ async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (database) return database;
   if (!opening) {
     opening = (async () => {
-      const db = await SQLite.openDatabaseAsync('yah-reader.db');
+      const db = await SQLite.openDatabaseAsync('pagehound.db');
       await db.execAsync(`
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS cache (

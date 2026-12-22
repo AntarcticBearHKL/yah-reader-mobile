@@ -939,7 +939,7 @@ export function AiTabView() {
             { paddingBottom: Math.max(insets.bottom + 12, 24) },
           ]}>
           <View style={styles.homeCenter}>
-            <Text style={styles.homeBrand}>阅伴</Text>
+            <Text style={styles.homeBrand}>寻页</Text>
             <Text style={styles.surfaceLine}>
               首页「{surfaceLabel}」 · 已带入当前标签上下文
             </Text>

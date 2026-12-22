@@ -46,8 +46,8 @@ export const fonts = {
       android: 'sans-serif-medium',
       default: 'sans-serif',
     }) ?? 'sans-serif',
-  roundedRegular: 'YAHRounded-Regular',
-  roundedBold: 'YAHRounded-Bold',
+  roundedRegular: 'PageHoundRounded-Regular',
+  roundedBold: 'PageHoundRounded-Bold',
   serif:
     Platform.select({
       ios: 'Songti SC',

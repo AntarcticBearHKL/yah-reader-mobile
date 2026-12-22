@@ -5,7 +5,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { WebViewHostHandle } from './bridge';
 import { ORIGIN } from './constants';
 
-const FINGERPRINT_KEY = 'yah-weread-fp';
+const FINGERPRINT_KEY = 'pagehound-fp';
 const LOGIN_REFERER = `${ORIGIN}/r/weread-skills`;
 const JSON_ACCEPT = 'application/json, text/plain, */*';
 
@@ -15,7 +15,7 @@ export async function logQrLogin(message: string) {
   try {
     const directory = FileSystem.documentDirectory;
     if (!directory) return;
-    const path = `${directory}yah-login.log`;
+    const path = `${directory}pagehound-login.log`;
     const previous = await FileSystem.readAsStringAsync(path).catch(() => '');
     const line = `${new Date().toISOString()} ${message}\n`;
     await FileSystem.writeAsStringAsync(path, (previous + line).slice(-12000));
@@ -208,7 +208,7 @@ export async function checkQrLoginViaHost(
     } catch (error) {
       lastError = error;
       const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('__yahRequest') && attempt < 2) {
+      if (message.includes('__pagehoundRequest') && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 700));
         continue;
       }

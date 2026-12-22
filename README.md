@@ -1,4 +1,4 @@
-# 阅伴 · Android
+# 寻页 PageHound · Android
 
 微信读书共读应用的纯手机端。界面与桌面版保持同一套设计语言，数据直接走微信读书接口，不用后台 H5 截取。
 
@@ -41,7 +41,7 @@ cd android
 .\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
-产物：`android/app/build/outputs/apk/release/app-release.apk`，复制到 `release/WeRead-Android.apk`。release 当前使用 `android/app/debug.keystore` 签名，可直接覆盖安装并保留登录数据。
+产物：`android/app/build/outputs/apk/release/app-release.apk`，复制到 `release/PageHound-Android.apk`。release 当前使用 `android/app/debug.keystore` 签名，可直接覆盖安装并保留登录数据。
 
 如果要让新安装的包内置 OpenCode 模型 key，构建前设置 `EXPO_PUBLIC_LLM_API_KEY`。该 key 会被打进 APK，**不要把 APK 提交到仓库**（`.gitignore` 已排除 `release/`、`*.apk` 和构建目录）。
 

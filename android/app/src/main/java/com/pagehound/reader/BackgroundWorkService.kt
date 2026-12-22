@@ -1,4 +1,4 @@
-package com.yah.reader.mobile
+package com.pagehound.reader
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -26,7 +26,7 @@ class BackgroundWorkService : Service() {
     val power = getSystemService(Context.POWER_SERVICE) as PowerManager
     wakeLock = power.newWakeLock(
       PowerManager.PARTIAL_WAKE_LOCK,
-      "yah:background-work"
+      "pagehound:background-work"
     ).apply {
       setReferenceCounted(false)
       acquire(6 * 60 * 60 * 1000L)
@@ -119,7 +119,7 @@ class BackgroundWorkService : Service() {
   }
 
   companion object {
-    private const val CHANNEL_ID = "yah_background_work"
+    private const val CHANNEL_ID = "pagehound_background_work"
     private const val NOTIFICATION_ID = 1002
   }
 }

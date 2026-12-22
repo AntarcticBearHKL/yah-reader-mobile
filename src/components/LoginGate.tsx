@@ -106,7 +106,7 @@ export function LoginGate() {
         prepared = await prepareQr(data);
       }
       const directory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory ?? '';
-      const path = `${directory}yah-weread-qr.png`;
+      const path = `${directory}pagehound-qr.png`;
       let uri = path;
       if (prepared.startsWith('data:')) {
         const base64 = prepared.replace(/^data:image\/png;base64,/, '');
@@ -404,10 +404,10 @@ export function LoginGate() {
           ]}>
           <View style={styles.head}>
             <View style={styles.brandRow}>
-              <Text style={styles.brand}>阅伴</Text>
+              <Text style={styles.brand}>寻页</Text>
               <View style={styles.brandDot} />
             </View>
-            <Text style={styles.brandSub}>AI 阅读助手</Text>
+            <Text style={styles.brandSub}>PageHound · AI 阅读助手</Text>
           </View>
 
           <View style={styles.qrCard}>

@@ -32,8 +32,8 @@ type Json = Record<string, any>;
 
 const DEFAULT_READER_TOKEN = '3c5c8717f3daf09iop3423zafeqoi';
 const CLIENT_AUTH_TTL = 90 * 60_000;
-const CLIENT_AUTH_STORE = 'yah.weread.clientAuth';
-const CLIENT_DEVICE_STORE = 'yah.weread.clientDevice';
+const CLIENT_AUTH_STORE = 'pagehound.weread.clientAuth';
+const CLIENT_DEVICE_STORE = 'pagehound.weread.clientDevice';
 const MOBILE_ORIGIN = 'https://i.weread.qq.com';
 const MOBILE_UA =
   'WeRead/2.1.2 WRBrand/Onyx wr_eink Dalvik/2.1.0 (Linux; U; Android 11; BOOX Build/onyx)';
@@ -1097,7 +1097,7 @@ export class WereadClient {
           Authorization: `Bearer ${key}`,
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'User-Agent': 'YueBan-Reader/0.1 (Android)',
+          'User-Agent': 'PageHound-Reader/0.1 (Android)',
         },
         body: JSON.stringify({
           ...params,

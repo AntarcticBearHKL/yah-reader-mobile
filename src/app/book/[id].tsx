@@ -225,7 +225,7 @@ export default function BookScreen() {
   if (detailLoading && !book) {
     return (
       <View style={[styles.loading, { paddingTop: insets.top }]}>
-        <Text style={styles.loadingMark}>阅伴</Text>
+        <Text style={styles.loadingMark}>寻页</Text>
       </View>
     );
   }
