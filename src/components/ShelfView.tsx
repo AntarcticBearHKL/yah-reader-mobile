@@ -244,7 +244,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
-  const [homeTab, setHomeTab] = useState<HomeTab>('shelf');
+  const [homeTab, setHomeTab] = useState<HomeTab>('recent');
   const [noteSort, setNoteSort] = useState<NoteSort>('recent');
   const blurTarget = useRef<ViewInstance>(null);
 
