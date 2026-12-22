@@ -404,10 +404,10 @@ export function LoginGate() {
           ]}>
           <View style={styles.head}>
             <View style={styles.brandRow}>
-              <Text style={styles.brand}>WeRead</Text>
+              <Text style={styles.brand}>阅伴</Text>
               <View style={styles.brandDot} />
             </View>
-            <Text style={styles.brandSub}>微信读书</Text>
+            <Text style={styles.brandSub}>AI 阅读助手</Text>
           </View>
 
           <View style={styles.qrCard}>

@@ -767,7 +767,7 @@ function UserTurn({ message }: { message: AgentMessage }) {
 }
 
 const SURFACE_LABELS: Record<string, string> = {
-  recent: '近读',
+  recent: '最近',
   shelf: '书架',
   insights: '分析',
   notes: '笔记',
@@ -939,7 +939,7 @@ export function AiTabView() {
             { paddingBottom: Math.max(insets.bottom + 12, 24) },
           ]}>
           <View style={styles.homeCenter}>
-            <Text style={styles.homeBrand}>WeRead</Text>
+            <Text style={styles.homeBrand}>阅伴</Text>
             <Text style={styles.surfaceLine}>
               首页「{surfaceLabel}」 · 已带入当前标签上下文
             </Text>

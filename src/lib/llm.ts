@@ -482,7 +482,7 @@ export async function chat(
           Authorization: `Bearer ${apiKey.trim()}`,
           'Content-Type': 'application/json',
           Accept: streaming ? 'text/event-stream' : 'application/json',
-          'User-Agent': 'WeRead/0.1 (Android)',
+          'User-Agent': 'YueBan/0.1 (Android)',
           'x-opencode-session': OPENCODE_SESSION,
         },
         body: JSON.stringify(body),

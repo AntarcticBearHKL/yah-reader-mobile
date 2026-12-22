@@ -53,7 +53,7 @@ export function IconButton({
 export function Brand({ muted = false }: { muted?: boolean }) {
   return (
     <View style={styles.brandRow}>
-      <Text style={[styles.brand, muted ? { color: colors.faint } : null]}>WeRead</Text>
+      <Text style={[styles.brand, muted ? { color: colors.faint } : null]}>阅伴</Text>
       <View style={[styles.brandDot, muted ? { backgroundColor: colors.faint } : null]} />
     </View>
   );
@@ -89,7 +89,7 @@ export function SectionLabel({ children }: { children: string }) {
   return <Text style={styles.sectionLabel}>{children}</Text>;
 }
 
-export function EmptyMark({ label = 'WeRead' }: { label?: string }) {
+export function EmptyMark({ label = '阅伴' }: { label?: string }) {
   return (
     <View style={styles.empty}>
       <Text style={styles.emptyMark}>{label}</Text>

@@ -41,7 +41,7 @@ import type { Book, Notebook } from '@/types';
 type HomeTab = 'recent' | 'shelf' | 'insights' | 'notes';
 
 const HOME_TABS: { key: HomeTab; label: string; kicker: string }[] = [
-  { key: 'recent', label: '近读', kicker: 'RECENT' },
+  { key: 'recent', label: '最近', kicker: 'RECENT' },
   { key: 'shelf', label: '书架', kicker: 'COLLECTION' },
   { key: 'insights', label: '分析', kicker: 'INSIGHTS' },
   { key: 'notes', label: '笔记', kicker: 'NOTEBOOKS' },
@@ -513,7 +513,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                 ListEmptyComponent={
                   <EmptyMark
                     label={
-                      homeTab === 'recent' ? '还没有最近阅读' : 'WeRead'
+                      homeTab === 'recent' ? '还没有最近阅读' : '阅伴'
                     }
                   />
                 }

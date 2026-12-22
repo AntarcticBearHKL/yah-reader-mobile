@@ -29,7 +29,7 @@ import { TOOL_META } from './tools';
 import { searchWeb } from './webSearch';
 import type { BookAvailability, WereadClient } from './weread';
 
-export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
+export const SYSTEM_PROMPT = `你是阅伴，一个中文阅读助手。
 
 这个对话不绑定某一本书。你可以聊书架上的任何书、帮读者找书、查阅读进度、整理笔记，也可以联网查资料。
 
@@ -457,7 +457,7 @@ export class AgentRunner {
     );
     const surfaceLabel =
       options.surface === 'recent'
-        ? '近读'
+        ? '最近'
         : options.surface === 'insights'
           ? '分析'
           : options.surface === 'notes'

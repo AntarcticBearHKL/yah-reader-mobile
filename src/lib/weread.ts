@@ -1097,7 +1097,7 @@ export class WereadClient {
           Authorization: `Bearer ${key}`,
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'User-Agent': 'YAH-Reader/0.1 (Android)',
+          'User-Agent': 'YueBan-Reader/0.1 (Android)',
         },
         body: JSON.stringify({
           ...params,

@@ -376,7 +376,7 @@ export function SettingsView() {
           </Text>
         </View>
 
-        <Text style={styles.version}>WeRead 0.1.0</Text>
+        <Text style={styles.version}>阅伴 0.1.0</Text>
       </ScrollView>
       <ReaderSettingsSheet visible={readerOpen} onClose={() => setReaderOpen(false)} />
     </KeyboardAvoidingView>

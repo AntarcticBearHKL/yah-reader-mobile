@@ -134,7 +134,7 @@ export default function ChatHistoryScreen() {
         )}
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyMark}>YAH</Text>
+            <Text style={styles.emptyMark}>阅伴</Text>
             <Text style={styles.emptyTitle}>还没有历史对话</Text>
             <Text style={styles.emptyHint}>
               在聊天页点右下角「新对话」，当前对话会保存到这里。
