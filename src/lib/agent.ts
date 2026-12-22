@@ -457,7 +457,7 @@ export class AgentRunner {
     );
     const surfaceLabel =
       options.surface === 'recent'
-        ? '最近'
+        ? '近读'
         : options.surface === 'insights'
           ? '分析'
           : options.surface === 'notes'

@@ -767,7 +767,7 @@ function UserTurn({ message }: { message: AgentMessage }) {
 }
 
 const SURFACE_LABELS: Record<string, string> = {
-  recent: '最近',
+  recent: '近读',
   shelf: '书架',
   insights: '分析',
   notes: '笔记',
