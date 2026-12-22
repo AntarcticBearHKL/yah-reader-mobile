@@ -767,12 +767,19 @@ function UserTurn({ message }: { message: AgentMessage }) {
 }
 
 const SURFACE_LABELS: Record<string, string> = {
+  recent: '最近',
   shelf: '书架',
   insights: '分析',
   notes: '笔记',
 };
 
 const SURFACE_PROMPTS: Record<string, string[]> = {
+  recent: [
+    '我最近读了哪些书？',
+    '我读到哪了？',
+    '帮我继续读最近那本',
+    '最近读的书里哪本最值得继续？',
+  ],
   shelf: [
     '我读到哪了？',
     '书架里有什么书？',

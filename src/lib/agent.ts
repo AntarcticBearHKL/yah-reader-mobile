@@ -456,20 +456,24 @@ export class AgentRunner {
       '这是通用对话，不绑定某一本书。用户提到书名时，先用 list_shelf_books、search_library 或 search_weread_books 找到对应 bookId，再调用需要 bookId 的工具；不要默认在聊最近读的那本。'
     );
     const surfaceLabel =
-      options.surface === 'insights'
-        ? '分析'
-        : options.surface === 'notes'
-          ? '笔记'
-          : options.surface === 'shelf'
-            ? '书架'
-            : '';
+      options.surface === 'recent'
+        ? '最近'
+        : options.surface === 'insights'
+          ? '分析'
+          : options.surface === 'notes'
+            ? '笔记'
+            : options.surface === 'shelf'
+              ? '书架'
+              : '';
     if (surfaceLabel) {
       const hint =
-        options.surface === 'insights'
-          ? '优先使用 get_reading_overview / get_reading_stats / get_summary_status / get_download_status'
-          : options.surface === 'notes'
-            ? '优先使用 get_notes_overview / list_notebooks / list_notes / search_notes / search_all_notes / export_notes'
-            : '优先使用 list_shelf_books / get_shelf_groups / add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group / download_book / summarize_book';
+        options.surface === 'recent'
+          ? '优先使用 list_shelf_books / get_progress / get_reading_overview / search_library'
+          : options.surface === 'insights'
+            ? '优先使用 get_reading_overview / get_reading_stats / get_summary_status / get_download_status'
+            : options.surface === 'notes'
+              ? '优先使用 get_notes_overview / list_notebooks / list_notes / search_notes / search_all_notes / export_notes'
+              : '优先使用 list_shelf_books / get_shelf_groups / add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group / download_book / summarize_book';
       lines.push('');
       lines.push(
         `【当前页面】读者从首页「${surfaceLabel}」标签进入对话，可优先考虑该页相关工具（${hint}），但不要限制回答其他问题。`

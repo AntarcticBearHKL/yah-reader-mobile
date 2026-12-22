@@ -38,9 +38,10 @@ import { colors, fonts, radius, spacing } from '@/lib/theme';
 import { useApp } from '@/state/app';
 import type { Book, Notebook } from '@/types';
 
-type HomeTab = 'shelf' | 'insights' | 'notes';
+type HomeTab = 'recent' | 'shelf' | 'insights' | 'notes';
 
 const HOME_TABS: { key: HomeTab; label: string; kicker: string }[] = [
+  { key: 'recent', label: '最近', kicker: 'RECENT' },
   { key: 'shelf', label: '书架', kicker: 'COLLECTION' },
   { key: 'insights', label: '分析', kicker: 'INSIGHTS' },
   { key: 'notes', label: '笔记', kicker: 'NOTEBOOKS' },
@@ -295,6 +296,24 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
       )
       .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0));
   }, [books, mode, query]);
+  const recentBooks = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return books
+      .filter(
+        (book) =>
+          (book.readUpdateTime ?? 0) > 0 ||
+          (book.progress ?? 0) > 0 ||
+          Boolean(book.finishReading)
+      )
+      .filter(
+        (book) =>
+          !needle ||
+          book.title.toLowerCase().includes(needle) ||
+          book.author.toLowerCase().includes(needle)
+      )
+      .sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0))
+      .slice(0, 15);
+  }, [books, query]);
   const noteBooks = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const filtered = needle
@@ -370,7 +389,13 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
           style={styles.searchInput}
           autoFocus
           spellCheck={false}
-          placeholder={homeTab === 'notes' ? '搜索笔记书名或作者' : ''}
+          placeholder={
+            homeTab === 'notes'
+              ? '搜索笔记书名或作者'
+              : homeTab === 'recent'
+                ? '搜索最近阅读的书名或作者'
+                : ''
+          }
           placeholderTextColor={colors.faint}
         />
         <Pressable
@@ -461,7 +486,7 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               />
             ) : (
               <FlatList
-                data={allBooks}
+                data={homeTab === 'recent' ? recentBooks : allBooks}
                 keyExtractor={(item) => item.bookId}
                 renderItem={({ item, index }) => (
                   <HomeSearchRow
@@ -475,14 +500,23 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
                   {
                     paddingTop: 2,
                     paddingBottom: insets.bottom + 28,
-                    flexGrow: allBooks.length ? 0 : 1,
+                    flexGrow: (homeTab === 'recent' ? recentBooks : allBooks)
+                      .length
+                      ? 0
+                      : 1,
                   },
                 ]}
                 showsVerticalScrollIndicator={false}
                 initialNumToRender={16}
                 maxToRenderPerBatch={16}
                 windowSize={9}
-                ListEmptyComponent={<EmptyMark />}
+                ListEmptyComponent={
+                  <EmptyMark
+                    label={
+                      homeTab === 'recent' ? '还没有最近阅读' : 'WeRead'
+                    }
+                  />
+                }
               />
             )}
           </>
@@ -493,7 +527,32 @@ export function ShelfView({ mode }: { mode: 'shelf' | 'reading' }) {
               onChange={changeTab}
               top={insets.top + 10}
             />
-            {homeTab === 'shelf' ? (
+            {homeTab === 'recent' ? (
+              <FlatList
+                data={recentBooks}
+                keyExtractor={(item) => item.bookId}
+                renderItem={({ item, index }) => (
+                  <HomeSearchRow
+                    book={item}
+                    index={index}
+                    onPress={() => openBook(item)}
+                  />
+                )}
+                contentContainerStyle={[
+                  styles.home,
+                  {
+                    paddingTop: 4,
+                    paddingBottom: Math.max(insets.bottom + 28, 40),
+                    flexGrow: recentBooks.length ? 0 : 1,
+                  },
+                ]}
+                showsVerticalScrollIndicator={false}
+                initialNumToRender={15}
+                maxToRenderPerBatch={15}
+                windowSize={7}
+                ListEmptyComponent={<EmptyMark label="还没有最近阅读" />}
+              />
+            ) : homeTab === 'shelf' ? (
               <FlatList
                 data={cards}
                 keyExtractor={folderKey}
