@@ -249,6 +249,43 @@ function compactMessageForStorage(message: AgentMessage): AgentMessage {
   };
 }
 
+function reviveAgentMessages(messages: AgentMessage[]): AgentMessage[] {
+  return messages.map((message) => {
+    if (!message.debug) {
+      return message.pending ? { ...message, pending: false } : message;
+    }
+    let changed = false;
+    const steps = message.debug.steps.map((step) => ({
+      ...step,
+      calls: step.calls.map((call) => {
+        if (call.status !== 'running') return call;
+        changed = true;
+        return {
+          ...call,
+          status: 'error' as const,
+          error: call.error ?? '上次工具执行被中断（App 被关闭或重启）',
+        };
+      }),
+    }));
+    const tools = message.tools?.map((call) => {
+      if (call.status !== 'running') return call;
+      changed = true;
+      return {
+        ...call,
+        status: 'error' as const,
+        detail: call.detail ?? '上次工具执行被中断（App 被关闭或重启）',
+      };
+    });
+    if (!changed && !message.pending) return message;
+    return {
+      ...message,
+      pending: false,
+      debug: { ...message.debug, steps },
+      ...(tools ? { tools } : {}),
+    };
+  });
+}
+
 function archiveChatMessages(messages: AgentMessage[]): ChatHistoryEntry | null {
   const cleaned = messages
     .filter((message) => !message.pending && message.content.trim())
@@ -413,6 +450,16 @@ type DownloadJob = {
   active: boolean;
 };
 
+type SummaryQueueEntry = {
+  bookId: string;
+  title: string;
+  chapterCount: number;
+  firstChapterUid: number;
+  regenerate: boolean;
+  waitingDownload: boolean;
+  addedAt: number;
+};
+
 function createLimiter(max: number) {
   let active = 0;
   const queue: Array<() => void> = [];
@@ -557,12 +604,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [usageVersion, setUsageVersion] = useState(0);
   const aiRunningRef = useRef(false);
   const aiCancelRef = useRef(false);
-  const pendingSummaryRef = useRef<{
-    bookId: string;
-    title: string;
-    regenerate: boolean;
-    error?: string;
-  } | null>(null);
+  const summaryQueueRef = useRef<SummaryQueueEntry[]>([]);
+  const summaryPumpRunningRef = useRef(false);
+  const pumpSummaryQueueRef = useRef<() => void>(() => undefined);
+  const summaryErrorsRef = useRef(
+    new Map<string, { title: string; error: string; at: number }>()
+  );
   const [agent, setAgentState] = useState<AgentState>(EMPTY_AGENT);
   const [chatHistory, setChatHistory] = useState<ChatHistoryEntry[]>([]);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -732,6 +779,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     publishDownloads();
     void setBackgroundTask('download', null);
   }, [publishDownloads]);
+
+  const clearSummaryQueue = useCallback(() => {
+    summaryQueueRef.current = [];
+    summaryErrorsRef.current.clear();
+  }, []);
 
   const loadShelf = useCallback(
     async (force = false, silent = false) => {
@@ -1743,6 +1795,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setAgentOpen(false);
     setStats(null);
     cancelDownloads();
+    clearSummaryQueue();
     const nextStatus: WeReadStatus = { loggedIn: false, hasApiKey: false };
     setStatus(nextStatus);
     setShowLogin(true);
@@ -1764,7 +1817,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setChecking(false);
     bootstrappedRef.current = true;
     webLoginActiveRef.current = false;
-  }, [cancelDownloads, setAgent, setDetail, setNotebooks, setShelf, setStatus, weread]);
+  }, [cancelDownloads, clearSummaryQueue, setAgent, setDetail, setNotebooks, setShelf, setStatus, weread]);
 
   const clearAllData = useCallback(async () => {
     await logout();
@@ -1789,7 +1842,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           detailRef.current?.book.bookId === bookId
             ? detailRef.current
             : await dbGet<BookDetail>(`book:${bookId}`);
-        const fresh = cached && Date.now() - cached.syncedAt < 10 * 60_000;
+        const fresh =
+          cached &&
+          cached.book.title !== '未命名' &&
+          Date.now() - cached.syncedAt < 10 * 60_000;
         if (cached && fresh && !force && !full) {
           setDetail(cached);
           setSelectedBookId(bookId);
@@ -1842,6 +1898,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
           if (!next) {
             throw lastError instanceof Error ? lastError : new Error('书籍加载失败');
+          }
+          if (!next.book.title || next.book.title === '未命名') {
+            const fixedTitle =
+              shelfBook?.title ??
+              cached?.book.title ??
+              weread.getCachedBook(bookId)?.title;
+            if (fixedTitle && fixedTitle !== '未命名') {
+              next.book = { ...next.book, title: fixedTitle };
+            }
           }
           const meta = await getImportMeta(bookId);
           if (meta) {
@@ -1963,15 +2028,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       regenerate = false
     ) => {
       if (aiRunningRef.current) return;
-      const apiKey = llmKeyRef.current;
-      const detail = await loadBook(bookId);
-      if (!detail?.chapters.length) {
+      aiRunningRef.current = true;
+      aiCancelRef.current = false;
+      const failBeforeRun = (message: string) => {
+        aiRunningRef.current = false;
         setAiSummary((previous) => ({
           ...previous,
           bookId,
           running: false,
-          error: '这本书还没有目录，无法开始 AI 总结。',
+          error: message,
         }));
+      };
+      const apiKey = llmKeyRef.current;
+      let detail: BookDetail | null = null;
+      try {
+        detail = await loadBook(bookId);
+      } catch (error) {
+        failBeforeRun(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      if (!detail?.chapters.length) {
+        failBeforeRun('这本书还没有目录，无法开始 AI 总结。');
         return;
       }
       if (!detail.book.imported) {
@@ -1980,22 +2057,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           (chapter) => !downloaded.has(chapter.chapterUid)
         );
         if (missing.length) {
-          setAiSummary((previous) => ({
-            ...previous,
-            bookId,
-            running: false,
-            error: `还有 ${missing.length} 章未下载，请先点「下载全书」，完成后再开始总结。`,
-          }));
+          failBeforeRun(
+            `还有 ${missing.length} 章未下载，请先点「下载全书」，完成后再开始总结。`
+          );
           return;
         }
       }
       if (!apiKey) {
-        setAiSummary((previous) => ({
-          ...previous,
-          bookId,
-          running: false,
-          error: '没有配置模型 API Key。',
-        }));
+        failBeforeRun('没有配置模型 API Key。');
         return;
       }
 
@@ -2007,7 +2076,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         startIndex,
         startIndex + Math.max(1, Math.min(detail.chapters.length, chapterCount))
       );
-      if (!selected.length) return;
+      if (!selected.length) {
+        aiRunningRef.current = false;
+        return;
+      }
 
       const range: AiBookState = {
         enabled: true,
@@ -2017,8 +2089,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       await dbSet(`ai:${bookId}`, range);
 
-      aiRunningRef.current = true;
-      aiCancelRef.current = false;
       let totalChapters = 0;
       let doneChapters = 0;
       let totalBlocks = 0;
@@ -2422,6 +2492,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!detail || !chapters.length) {
         return '这本书的目录还没有加载出来。';
       }
+      if (detail.book.soldout) {
+        return `《${detail.book.title}》在微信读书已下架/售罄，无法生成摘要。`;
+      }
       if (!detail.book.imported) {
         const downloaded = await downloadedChapterUids(bookId);
         const missing = chapters.filter(
@@ -2450,6 +2523,89 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [loadBook, startAiSummary]
   );
+
+  const pumpSummaryQueue = useCallback(() => {
+    if (summaryPumpRunningRef.current) return;
+    summaryPumpRunningRef.current = true;
+    void (async () => {
+      try {
+        while (summaryQueueRef.current.length) {
+          const entry = summaryQueueRef.current[0];
+          if (entry.waitingDownload) {
+            const startedAt = Date.now();
+            let failed: string | undefined;
+            for (;;) {
+              if (summaryQueueRef.current[0] !== entry) break;
+              const job = downloadJobsRef.current.get(entry.bookId);
+              if (job) {
+                if (job.status === 'queued' || job.status === 'running') {
+                  if (Date.now() - startedAt > 10 * 60_000) {
+                    failed = '等待下载超时，摘要没有开始。';
+                    break;
+                  }
+                  await delay(400);
+                  continue;
+                }
+                if (job.status !== 'done') {
+                  failed = job.error ?? '下载没有完成，摘要未开始。';
+                }
+                entry.waitingDownload = false;
+                break;
+              }
+              if (downloadPendingRef.current.has(entry.bookId)) {
+                if (Date.now() - startedAt > 30_000) {
+                  failed = '下载任务没有成功启动，摘要没有开始。';
+                  break;
+                }
+                await delay(200);
+                continue;
+              }
+              failed = '下载没有完成，摘要未开始。';
+              break;
+            }
+            if (summaryQueueRef.current[0] !== entry) continue;
+            if (failed) {
+              summaryQueueRef.current.shift();
+              summaryErrorsRef.current.set(entry.bookId, {
+                title: entry.title,
+                error: failed,
+                at: Date.now(),
+              });
+              continue;
+            }
+          }
+          if (summaryQueueRef.current[0] !== entry) continue;
+          while (aiRunningRef.current) {
+            if (summaryQueueRef.current[0] !== entry) break;
+            await delay(300);
+          }
+          if (summaryQueueRef.current[0] !== entry) continue;
+          if (aiRunningRef.current) {
+            await delay(300);
+            continue;
+          }
+          summaryQueueRef.current.shift();
+          summaryErrorsRef.current.delete(entry.bookId);
+          await startAiSummary(
+            entry.bookId,
+            entry.firstChapterUid,
+            entry.chapterCount,
+            0,
+            entry.regenerate
+          );
+        }
+      } finally {
+        summaryPumpRunningRef.current = false;
+        if (summaryQueueRef.current.length) {
+          setTimeout(() => pumpSummaryQueueRef.current(), 0);
+        }
+      }
+    })();
+  }, [startAiSummary]);
+
+  useEffect(() => {
+    pumpSummaryQueueRef.current = pumpSummaryQueue;
+  }, [pumpSummaryQueue]);
 
   const runDownloadJob = useCallback(
     async (job: DownloadJob) => {
@@ -2568,6 +2724,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ? cached
             : await loadBook(bookId);
         if (!detail || !detail.chapters.length || detail.book.imported) return;
+        if (detail.book.soldout) {
+          throw new Error(
+            `《${detail.book.title}》在微信读书已下架/售罄，无法下载。`
+          );
+        }
         const currentIndex = detail.chapters.findIndex(
           (chapter) => chapter.chapterUid === detail.progress?.chapterUid
         );
@@ -2582,9 +2743,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const pending = ordered.filter(
           (chapter) => !downloaded.has(chapter.chapterUid)
         );
+        const title =
+          detail.book.title && detail.book.title !== '未命名'
+            ? detail.book.title
+            : shelfRef.current?.books.find((book) => book.bookId === bookId)
+                ?.title ??
+              weread.getCachedBook(bookId)?.title ??
+              detail.book.title;
         const job: DownloadJob = {
           bookId,
-          title: detail.book.title,
+          title,
           done: detail.chapters.length - pending.length,
           total: detail.chapters.length,
           status: pending.length ? 'queued' : 'done',
@@ -2600,11 +2768,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         downloadPendingRef.current.delete(bookId);
       }
     },
-    [loadBook, publishDownloads]
+    [loadBook, publishDownloads, weread]
   );
 
   const agentDownloadBook = useCallback(
     async (bookId: string): Promise<AgentDownloadResult> => {
+      const cachedDetail = await dbGet<BookDetail>(`book:${bookId}`);
+      const meta = weread.getCachedBook(bookId) ?? cachedDetail?.book;
+      if (meta?.soldout) {
+        return {
+          ok: false,
+          error: `《${meta.title}》在微信读书已下架/售罄，无法下载。`,
+        };
+      }
       const existing = downloadJobsRef.current.get(bookId);
       if (
         !downloadPendingRef.current.has(bookId) &&
@@ -2649,7 +2825,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const shelfBook = shelfRef.current?.books.find(
           (item) => item.bookId === bookId
         );
-        const title = cached?.book.title ?? shelfBook?.title;
+        const title =
+          cached?.book.title ??
+          shelfBook?.title ??
+          weread.getCachedBook(bookId)?.title;
         const total =
           cached?.chapters.length || shelfBook?.chapterCount || 0;
         return {
@@ -2667,7 +2846,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         error: '这本书没有可下载的章节（可能是本机导入书或目录为空）。',
       };
     },
-    [downloadBook]
+    [downloadBook, weread]
   );
 
   const agentSummarizeBook = useCallback(
@@ -2675,39 +2854,68 @@ export function AppProvider({ children }: { children: ReactNode }) {
       bookId: string,
       options?: { regenerate?: boolean }
     ): Promise<AgentSummaryResult> => {
-      if (aiRunningRef.current) {
-        return { ok: false, error: '正在总结另一本书，等当前总结完成后再开始。' };
-      }
       if (!llmKeyRef.current) {
         return {
           ok: false,
           error: '还没有配置模型。先在「我的 → 模型」填写 API Key。',
         };
       }
-      const pending = pendingSummaryRef.current;
-      if (pending && !pending.error) {
-        if (pending.bookId === bookId) {
-          return {
-            ok: true,
-            started: false,
-            queued: true,
-            status: 'queued',
-            bookId,
-            title: pending.title,
-            message: `《${pending.title}》的摘要已提交，仍在等待下载完成后自动开始；可用 get_download_status 和 get_summary_status 查看进度。`,
-          };
-        }
+      summaryErrorsRef.current.delete(bookId);
+      const queued = summaryQueueRef.current.find(
+        (entry) => entry.bookId === bookId
+      );
+      if (queued) {
         return {
-          ok: false,
-          error: `已有一条等待中的摘要任务（《${pending.title}》），请稍后再提交。`,
+          ok: true,
+          started: false,
+          queued: true,
+          status: 'queued',
+          bookId,
+          title: queued.title,
+          chapters: queued.chapterCount,
+          message: `《${queued.title}》已在摘要队列里，${
+            queued.waitingDownload ? '会先下载再自动开始摘要' : '会按顺序等待前面任务完成'
+          }；可用 get_download_status 和 get_summary_status 查看进度。`,
         };
       }
-      if (pending?.error) pendingSummaryRef.current = null;
-      let cached = await dbGet<BookDetail>(`book:${bookId}`);
-      let detail = cached?.chapters.length ? cached : await loadBook(bookId);
+      const activeMeta =
+        weread.getCachedBook(bookId) ??
+        (await dbGet<BookDetail>(`book:${bookId}`))?.book;
+      if (aiRunningRef.current && aiSummaryRef.current.bookId === bookId) {
+        return {
+          ok: true,
+          started: false,
+          queued: false,
+          status: 'running',
+          bookId,
+          title: activeMeta?.title,
+          message: `《${activeMeta?.title ?? bookId}》正在生成摘要；可用 get_summary_status 查看进度。`,
+        };
+      }
+      if (activeMeta?.soldout) {
+        return {
+          ok: false,
+          error: `《${activeMeta.title}》在微信读书已下架/售罄，无法生成摘要。`,
+        };
+      }
+      const cached = await dbGet<BookDetail>(`book:${bookId}`);
+      const detail =
+        cached?.chapters.length ? cached : await loadBook(bookId);
       if (!detail || !detail.chapters.length) {
         return { ok: false, error: '这本书的目录还没有加载出来。' };
       }
+      if (detail.book.soldout) {
+        return {
+          ok: false,
+          error: `《${detail.book.title}》在微信读书已下架/售罄，无法生成摘要。`,
+        };
+      }
+      const meta = weread.getCachedBook(bookId);
+      const title =
+        detail.book.title && detail.book.title !== '未命名'
+          ? detail.book.title
+          : meta?.title ?? detail.book.title ?? bookId;
+      let waitingDownload = false;
       if (!detail.book.imported) {
         const downloaded = await downloadedChapterUids(bookId);
         const missing = detail.chapters.filter(
@@ -2721,88 +2929,52 @@ export function AppProvider({ children }: { children: ReactNode }) {
               error: `摘要前需要先下载全书，但提交下载失败：${downloadedResult.error ?? '未知错误'}`,
             };
           }
-          const entry: {
-            bookId: string;
-            title: string;
-            regenerate: boolean;
-            error?: string;
-          } = {
-            bookId,
-            title: detail.book.title,
-            regenerate: options?.regenerate === true,
-          };
-          pendingSummaryRef.current = entry;
-          void (async () => {
-            const startedAt = Date.now();
-            let lastJob: DownloadJob | undefined;
-            for (;;) {
-              if (pendingSummaryRef.current !== entry) return;
-              const job = downloadJobsRef.current.get(bookId);
-              if (job) {
-                lastJob = job;
-                if (job.status === 'queued' || job.status === 'running') {
-                  if (Date.now() - startedAt > 10 * 60_000) {
-                    entry.error = '等待下载超时，摘要没有开始。';
-                    return;
-                  }
-                  await delay(400);
-                  continue;
-                }
-                break;
-              }
-              if (downloadPendingRef.current.has(bookId)) {
-                if (Date.now() - startedAt > 30_000) {
-                  entry.error = '下载任务没有成功启动，摘要没有开始。';
-                  return;
-                }
-                await delay(200);
-                continue;
-              }
-              entry.error = lastJob?.error ?? '下载没有完成，摘要未开始。';
-              return;
-            }
-            if (pendingSummaryRef.current !== entry) return;
-            const job = downloadJobsRef.current.get(bookId);
-            if (!job || job.status !== 'done') {
-              entry.error = job?.error ?? '下载没有完成，摘要未开始。';
-              return;
-            }
-            if (aiRunningRef.current) {
-              entry.error = '正在总结另一本书，摘要没有开始。';
-              return;
-            }
-            pendingSummaryRef.current = null;
-            await summarizeBook(bookId, entry.regenerate);
-          })();
-          return {
-            ok: true,
-            started: false,
-            queued: true,
-            status: 'queued',
-            bookId,
-            title: detail.book.title,
-            chapters: detail.chapters.length,
-            message: `已提交《${detail.book.title}》的全书摘要：尚有 ${missing.length} 章未下载，会先下载，完成后自动开始摘要。可用 get_download_status 和 get_summary_status 查看进度。`,
-          };
+          const job = downloadJobsRef.current.get(bookId);
+          if (job?.status === 'failed') {
+            return {
+              ok: false,
+              error: `摘要前需要先下载全书，但下载失败：${job.error ?? '未知错误'}`,
+            };
+          }
+          waitingDownload =
+            downloadPendingRef.current.has(bookId) ||
+            !job ||
+            job.status === 'queued' ||
+            job.status === 'running';
         }
       }
-      if (aiRunningRef.current) {
-        return { ok: false, error: '正在总结另一本书，等当前总结完成后再开始。' };
-      }
-      const error = await summarizeBook(bookId, options?.regenerate === true);
-      if (error) return { ok: false, error };
+      const first = detail.chapters[0];
+      const entry: SummaryQueueEntry = {
+        bookId,
+        title,
+        chapterCount: detail.chapters.length,
+        firstChapterUid: first.chapterUid,
+        regenerate: options?.regenerate === true,
+        waitingDownload,
+        addedAt: Date.now(),
+      };
+      const willStartNow =
+        !aiRunningRef.current &&
+        summaryQueueRef.current.length === 0 &&
+        !waitingDownload;
+      summaryQueueRef.current.push(entry);
+      pumpSummaryQueue();
       return {
         ok: true,
-        started: true,
-        queued: false,
-        status: 'started',
+        started: willStartNow,
+        queued: !willStartNow,
+        status: willStartNow ? 'started' : 'queued',
         bookId,
-        title: detail.book.title,
+        title,
         chapters: detail.chapters.length,
-        message: `已提交并为《${detail.book.title}》启动全书摘要（${detail.chapters.length} 章），摘要会在后台写入书内；可用 get_summary_status 查看进度。`,
+        message: waitingDownload
+          ? `已提交《${title}》的全书摘要：尚有未下载章节，会先下载，完成后自动按队列开始摘要。可用 get_download_status 和 get_summary_status 查看进度。`
+          : willStartNow
+            ? `已提交并为《${title}》启动全书摘要（${detail.chapters.length} 章），摘要会在后台写入书内；可用 get_summary_status 查看进度。`
+            : `已提交《${title}》的全书摘要，正在队列中等待前面的摘要任务完成。可用 get_summary_status 查看进度。`,
       };
     },
-    [agentDownloadBook, loadBook, summarizeBook]
+    [agentDownloadBook, loadBook, pumpSummaryQueue, weread]
   );
 
   const getAgentDownloadStatus = useCallback(
@@ -2885,31 +3057,105 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const getAgentSummaryProgress = useCallback(
     async (bookId?: string): Promise<AgentSummaryProgressResult> => {
-      const pending = pendingSummaryRef.current;
-      if (pending && (!bookId || pending.bookId === bookId)) {
+      const current = aiSummaryRef.current;
+      const queue = summaryQueueRef.current;
+      const queueSummary = queue.map((entry) => ({
+        bookId: entry.bookId,
+        title: entry.title,
+        status: entry.waitingDownload ? 'waiting-download' : 'queued',
+      }));
+      const errorEntry = bookId
+        ? summaryErrorsRef.current.get(bookId)
+        : undefined;
+      if (errorEntry) {
         return {
-          running: aiSummaryRef.current.running,
-          queued: !pending.error,
-          queuedBookId: pending.bookId,
-          queuedTitle: pending.title,
-          queuedReason:
-            pending.error ?? '等待下载完成后自动开始摘要',
-          activeBookId: aiSummaryRef.current.running
-            ? aiSummaryRef.current.bookId
-            : undefined,
-          bookId: pending.bookId,
-          title: pending.title,
-          matchesBook: bookId ? pending.bookId === bookId : true,
+          running: current.running,
+          queued: false,
+          activeBookId: current.running ? current.bookId : undefined,
+          bookId,
+          title: errorEntry.title,
+          matchesBook: true,
           totalChapters: 0,
           doneChapters: 0,
           totalBlocks: 0,
           doneBlocks: 0,
           failedBlocks: 0,
           percent: 0,
-          ...(pending.error ? { error: pending.error } : {}),
+          error: errorEntry.error,
+          ...(queueSummary.length ? { queue: queueSummary } : {}),
         };
       }
-      const current = aiSummaryRef.current;
+      const activeMatches = Boolean(
+        current.running && (!bookId || current.bookId === bookId)
+      );
+      if (activeMatches) {
+        let title: string | undefined;
+        if (current.bookId) {
+          const cached = await dbGet<BookDetail>(`book:${current.bookId}`);
+          title =
+            cached?.book.title ??
+            shelfRef.current?.books.find(
+              (item) => item.bookId === current.bookId
+            )?.title ??
+            weread.getCachedBook(current.bookId)?.title;
+        }
+        const percent =
+          current.totalChapters > 0
+            ? Math.min(
+                100,
+                Math.round(
+                  (current.doneChapters / current.totalChapters) * 100
+                )
+              )
+            : current.totalBlocks > 0
+              ? Math.min(
+                  100,
+                  Math.round(
+                    (current.doneBlocks / current.totalBlocks) * 100
+                  )
+                )
+              : 0;
+        return {
+          running: true,
+          activeBookId: current.bookId,
+          bookId: current.bookId,
+          title,
+          matchesBook: bookId ? current.bookId === bookId : true,
+          totalChapters: current.totalChapters,
+          doneChapters: current.doneChapters,
+          totalBlocks: current.totalBlocks,
+          doneBlocks: current.doneBlocks,
+          failedBlocks: current.failedBlocks,
+          percent,
+          ...(current.error ? { error: current.error } : {}),
+          ...(queueSummary.length ? { queue: queueSummary } : {}),
+        };
+      }
+      const queuedEntry = bookId
+        ? queue.find((entry) => entry.bookId === bookId)
+        : queue[0];
+      if (queuedEntry) {
+        return {
+          running: current.running,
+          queued: true,
+          queuedBookId: queuedEntry.bookId,
+          queuedTitle: queuedEntry.title,
+          queuedReason: queuedEntry.waitingDownload
+            ? '等待下载完成后自动开始摘要'
+            : '排队等待前面的摘要任务完成',
+          activeBookId: current.running ? current.bookId : undefined,
+          bookId: queuedEntry.bookId,
+          title: queuedEntry.title,
+          matchesBook: bookId ? queuedEntry.bookId === bookId : true,
+          totalChapters: 0,
+          doneChapters: 0,
+          totalBlocks: 0,
+          doneBlocks: 0,
+          failedBlocks: 0,
+          percent: 0,
+          ...(queueSummary.length ? { queue: queueSummary } : {}),
+        };
+      }
       let title: string | undefined;
       if (current.bookId) {
         const cached = await dbGet<BookDetail>(`book:${current.bookId}`);
@@ -2917,7 +3163,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           cached?.book.title ??
           shelfRef.current?.books.find(
             (item) => item.bookId === current.bookId
-          )?.title;
+          )?.title ??
+          weread.getCachedBook(current.bookId)?.title;
       }
       const percent =
         current.totalChapters > 0
@@ -2948,9 +3195,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         failedBlocks: current.failedBlocks,
         percent,
         ...(current.error ? { error: current.error } : {}),
+        ...(queueSummary.length ? { queue: queueSummary } : {}),
       };
     },
-    []
+    [weread]
   );
 
   const updateReadingProgress = useCallback(
@@ -3220,7 +3468,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         phase: 'idle',
         bookId,
         bookTitle: book?.title,
-        messages,
+        messages: reviveAgentMessages(messages),
       });
       setAgentOpen(true);
     },
@@ -3235,7 +3483,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setAgent({
       running: false,
       phase: 'idle',
-      messages,
+      messages: reviveAgentMessages(messages),
     });
   }, [setAgent]);
 
@@ -3457,10 +3705,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : archiveChatMessages(agentRef.current.messages);
       const remaining = stored.filter((item) => item.id !== id);
       await saveChatHistory(activeEntry ? [activeEntry, ...remaining] : remaining);
-      const messages = target.messages.slice(-80).map((message) => ({
-        ...message,
-        pending: false,
-      }));
+      const messages = reviveAgentMessages(
+        target.messages.slice(-80).map((message) => ({
+          ...message,
+          pending: false,
+        }))
+      );
       await dbSet(CHAT_MESSAGES_KEY, messages);
       agentBookIdRef.current = undefined;
       setAgent({

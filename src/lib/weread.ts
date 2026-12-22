@@ -307,6 +307,7 @@ export class WereadClient {
   private clientAuthSource = '';
   private clientLoginError = '';
   private webRenewPromise: Promise<boolean> | null = null;
+  private bookMetaCache = new Map<string, Book>();
   private readonly hooks: WereadClientHooks;
 
   constructor(
@@ -315,6 +316,67 @@ export class WereadClient {
     hooks: WereadClientHooks = {}
   ) {
     this.hooks = hooks;
+  }
+
+  rememberBooks(books: Book[]): void {
+    for (const book of books) {
+      if (!book?.bookId) continue;
+      const previous = this.bookMetaCache.get(book.bookId);
+      const merged: Book = {
+        ...previous,
+        ...book,
+        soldout: book.soldout === true || previous?.soldout === true,
+      };
+      if (previous?.title && previous.title !== '未命名' && (!book.title || book.title === '未命名')) {
+        merged.title = previous.title;
+      }
+      if (previous?.author && previous.author !== '未知作者' && (!book.author || book.author === '未知作者')) {
+        merged.author = previous.author;
+      }
+      this.bookMetaCache.set(book.bookId, merged);
+    }
+  }
+
+  getCachedBook(bookId: string): Book | undefined {
+    return this.bookMetaCache.get(bookId);
+  }
+
+  async lookupBookMeta(bookId: string): Promise<Book | undefined> {
+    const cached = this.bookMetaCache.get(bookId);
+    if (cached) return cached;
+    const client = await this.safe(() => this.fetchClientBookInfo(bookId));
+    if (client) {
+      this.rememberBooks([client]);
+      return this.bookMetaCache.get(bookId);
+    }
+    return undefined;
+  }
+
+  private async fetchClientBookInfo(bookId: string): Promise<Book | null> {
+    if (!(await this.hasClientAuth())) return null;
+    const payload = await this.clientRequestMobile(
+      'GET',
+      `/book/info?bookId=${encodeURIComponent(bookId)}`
+    );
+    const raw = rec(payload?.data ?? payload);
+    if (
+      !raw ||
+      (!str(raw.title) && !str(raw.author) && str(raw.bookId) === undefined)
+    ) {
+      return null;
+    }
+    const book = mapBook({ ...raw, bookId: str(raw.bookId) ?? str(raw.bookid) ?? bookId });
+    return book.bookId ? book : null;
+  }
+
+  private async fetchClientProgress(bookId: string): Promise<any | null> {
+    if (!(await this.hasClientAuth())) return null;
+    const payload = await this.clientRequestMobile(
+      'GET',
+      `/book/getProgress?bookId=${encodeURIComponent(bookId)}`
+    );
+    const data = payload?.data ?? payload;
+    return data && typeof data === 'object' ? data : null;
   }
 
   private handle(): WebViewHostHandle {
@@ -1415,6 +1477,7 @@ export class WereadClient {
     }
     // Notebook counts are not needed for the home shelf (cover + title only).
     // Fetching them here blocked the first shelf paint for a long time.
+    this.rememberBooks(books);
     return {
       books,
       groups,
@@ -1567,6 +1630,8 @@ export class WereadClient {
     shelfResult: any;
     added: string[];
     alreadyOnShelf: string[];
+    unavailable: Array<{ bookId: string; title?: string; reason: string }>;
+    missing: string[];
   }> {
     const clean = [...new Set(bookIds.map((id) => id.trim()).filter(Boolean))];
     if (!clean.length) throw new WereadError('没有要添加的书');
@@ -1582,67 +1647,156 @@ export class WereadClient {
     const alreadyOnShelf = clean.filter((id) => onShelf.has(id));
     const targets = clean.filter((id) => !onShelf.has(id));
     if (!targets.length) {
-      return { shelfResult: null, added: [], alreadyOnShelf };
+      return {
+        shelfResult: null,
+        added: [],
+        alreadyOnShelf,
+        unavailable: [],
+        missing: [],
+      };
     }
 
-    const result = await this.clientPost('/shelf/add', {
-      bookIds: targets,
-      albumIds: [],
-      follow: 0,
-      promoteId: '',
-    });
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      try {
-        const shelf = await this.fetchClientShelf();
-        const present = new Set(shelf.books.map((book) => book.bookId));
-        if (targets.every((id) => present.has(id))) {
-          return { shelfResult: result, added: targets, alreadyOnShelf };
-        }
-      } catch {
-        // Retry below.
+    // Books that are sold out / unpublished still return a success response
+    // from /shelf/add but never show up in the shelf. Detect them from the
+    // search metadata first and avoid a pointless request plus long polling.
+    const unavailable: Array<{
+      bookId: string;
+      title?: string;
+      reason: string;
+    }> = [];
+    const toAdd: string[] = [];
+    for (const bookId of targets) {
+      const meta = this.bookMetaCache.get(bookId);
+      if (meta?.soldout) {
+        unavailable.push({
+          bookId,
+          title: meta.title && meta.title !== '未命名' ? meta.title : undefined,
+          reason: '微信读书显示已售罄/下架，暂无法加入书架',
+        });
+      } else {
+        toAdd.push(bookId);
       }
-      await new Promise((resolve) => setTimeout(resolve, 350));
     }
-    throw new WereadError(
-      '微信读书没有把书加入书架：接口返回了成功，但书架同步里没有出现这些书。'
-    );
+
+    let shelfResult: any = null;
+    const present = new Set<string>();
+    if (toAdd.length) {
+      shelfResult = await this.clientPost('/shelf/add', {
+        bookIds: toAdd,
+        albumIds: [],
+        follow: 0,
+        promoteId: '',
+      });
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (attempt > 0) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, 400 + attempt * 150)
+          );
+        }
+        try {
+          const shelf = await this.fetchClientShelf();
+          present.clear();
+          for (const book of shelf.books) present.add(book.bookId);
+          if (toAdd.every((id) => present.has(id))) break;
+        } catch {
+          // Retry briefly; the write may already have succeeded.
+        }
+      }
+    }
+
+    const missing: string[] = [];
+    for (const bookId of toAdd) {
+      if (present.has(bookId)) continue;
+      let meta = this.bookMetaCache.get(bookId);
+      if (!meta) {
+        meta = (await this.safe(() => this.fetchClientBookInfo(bookId))) ?? undefined;
+        if (meta) this.rememberBooks([meta]);
+      }
+      meta = this.bookMetaCache.get(bookId) ?? meta;
+      if (meta?.soldout) {
+        unavailable.push({
+          bookId,
+          title: meta.title && meta.title !== '未命名' ? meta.title : undefined,
+          reason: '微信读书显示已售罄/下架，暂无法加入书架',
+        });
+      } else {
+        missing.push(bookId);
+      }
+    }
+    const added = toAdd.filter((id) => present.has(id));
+    return { shelfResult, added, alreadyOnShelf, unavailable, missing };
   }
 
   async moveBooksToGroup(
     archiveId: number,
     name: string,
     bookIds: string[]
-  ): Promise<any> {
+  ): Promise<{
+    result: any;
+    moved: string[];
+    alreadyInGroup: string[];
+    notOnShelf: string[];
+    missing: string[];
+  }> {
     const clean = [...new Set(bookIds.map((id) => id.trim()).filter(Boolean))];
     if (!clean.length) throw new WereadError('没有要移动的书');
     if (clean.length > 40) throw new WereadError('一次最多移动 40 本');
+
+    // Check membership before writing: a book that was never added to the
+    // shelf (for example a sold-out title) is silently ignored by WeRead's
+    // archive endpoint, so the caller would otherwise poll for a long time.
+    const before = await this.fetchClientShelf();
+    const onShelf = new Set(before.books.map((book) => book.bookId));
+    const notOnShelf = clean.filter((id) => !onShelf.has(id));
+    const shelfIds = clean.filter((id) => onShelf.has(id));
+    const existingGroup = before.groups?.find(
+      (item) => item.archiveId === archiveId
+    );
+    if (!existingGroup) {
+      throw new WereadError(`没有找到分组「${name}」`);
+    }
+    const alreadyInGroup = shelfIds.filter((id) =>
+      existingGroup.bookIds.includes(id)
+    );
+    const toMove = shelfIds.filter(
+      (id) => !existingGroup.bookIds.includes(id)
+    );
+    if (!toMove.length) {
+      return {
+        result: null,
+        moved: [],
+        alreadyInGroup,
+        notOnShelf,
+        missing: [],
+      };
+    }
+
     const result = await this.clientPost('/shelf/archive', {
-      bookIds: clean,
+      bookIds: toMove,
       lectureBookIds: [],
       albumIds: [],
       archiveId,
       name,
     });
-    let group: ShelfGroup | undefined;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    let present = new Set(existingGroup.bookIds);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, 400 + attempt * 150)
+        );
+      }
       try {
         const shelf = await this.fetchClientShelf();
-        group = shelf.groups?.find((item) => item.archiveId === archiveId);
-        if (group && clean.every((id) => group!.bookIds.includes(id))) break;
+        const group = shelf.groups?.find((item) => item.archiveId === archiveId);
+        present = new Set(group?.bookIds ?? []);
+        if (group && toMove.every((id) => present.has(id))) break;
       } catch {
-        // Retry below.
+        // Retry briefly below.
       }
-      await new Promise((resolve) => setTimeout(resolve, 350));
     }
-    const missing = group
-      ? clean.filter((id) => !group!.bookIds.includes(id))
-      : clean;
-    if (!group || missing.length) {
-      throw new WereadError(
-        `微信读书没有把 ${missing.length || clean.length} 本书移入「${name}」：接口返回了成功，但书架同步里没有生效。`
-      );
-    }
-    return result;
+    const moved = toMove.filter((id) => present.has(id));
+    const missing = toMove.filter((id) => !present.has(id));
+    return { result, moved, alreadyInGroup, notOnShelf, missing };
   }
 
   async deleteShelfGroup(archiveId: number): Promise<any> {
@@ -2010,16 +2164,18 @@ export class WereadClient {
       maxIdx: 0,
       count,
     });
-    return arr(raw?.books)
+    const books = arr(raw?.books)
       .map((item) => mapBook(rec(item).bookInfo ?? item))
       .filter((book) => book.bookId);
+    this.rememberBooks(books);
+    return books;
   }
 
   async fetchBook(bookId: string, cachedBook?: Book, full = false): Promise<BookDetail> {
     // The reader only needs book + chapters + progress. Bookmarks, thoughts
     // and reviews are for the book detail page; waiting for them made opening
     // a book feel stuck for several seconds.
-    const [info, chaptersRaw, progressRaw] = await Promise.all([
+    const [webInfo, chaptersRaw, webProgress] = await Promise.all([
       this.safe(() => this.webGet('/web/book/info', { bookId })),
       this.safe(() =>
         this.api<any>(
@@ -2030,6 +2186,22 @@ export class WereadClient {
       ),
       this.safe(() => this.webGet('/web/book/getProgress', { bookId })),
     ]);
+    const cachedMeta = cachedBook ?? this.bookMetaCache.get(bookId);
+    let info: any = webInfo;
+    if (!info?.title) {
+      // The web session can expire while the mobile client token still works.
+      // Fall back to the mobile client so newly added or searched books keep
+      // their title/author instead of becoming "未命名".
+      const fallback = await this.safe(() => this.fetchClientBookInfo(bookId));
+      if (fallback) {
+        info = { ...fallback, ...(info ?? {}) };
+      }
+    }
+    let progressRaw: any = webProgress;
+    if (!progressRaw) {
+      const fallback = await this.safe(() => this.fetchClientProgress(bookId));
+      if (fallback) progressRaw = fallback;
+    }
     let chapterList = arr(
       chaptersRaw?.chapters ?? chaptersRaw?.data?.[0]?.updated ?? chaptersRaw?.updated ?? []
     ).map(mapChapter);
@@ -2039,10 +2211,23 @@ export class WereadClient {
     }
     const titles = chapterTitleMap(chapterList);
 
-    const rawBook = mapBook(info ?? cachedBook ?? { bookId, title: '未命名' });
+    const mapped = mapBook(info ?? cachedMeta ?? { bookId, title: '未命名' });
+    const rawBook: Book = {
+      ...cachedMeta,
+      ...mapped,
+      bookId,
+      title:
+        mapped.title && mapped.title !== '未命名'
+          ? mapped.title
+          : cachedMeta?.title ?? mapped.title,
+      author:
+        mapped.author && mapped.author !== '未知作者'
+          ? mapped.author
+          : cachedMeta?.author ?? mapped.author,
+      soldout: mapped.soldout === true || cachedMeta?.soldout === true,
+    };
     const progress = mapProgress(progressRaw, titles);
     const book: Book = {
-      ...cachedBook,
       ...rawBook,
       bookId,
       progress: progress?.progress ?? rawBook.progress,
@@ -2050,6 +2235,7 @@ export class WereadClient {
       readUpdateTime: progress?.updateTime ?? rawBook.readUpdateTime,
       chapterCount: chapterList.length || rawBook.chapterCount,
     };
+    this.rememberBooks([book]);
 
     let highlights: Highlight[] = [];
     let thoughts: Thought[] = [];

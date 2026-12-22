@@ -46,9 +46,9 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；互不依赖的工具调用可以放在同一轮同时发起（应用会并发执行），有先后依赖的工具必须等上一步成功后再调用（例如先 search_weread_books / add_shelf_books 再加书或移书，先 download_book 完成后再 summarize_book），资料足够后直接给出最终回答。
 11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；搜索笔记用 search_notes / list_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。首页「分析」页的数据用 get_reading_overview；首页「笔记」页的笔记总览、书单和具体笔记用 get_notes_overview / list_notebooks / list_notes。
-13. 书架写操作（添加书、建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group。添加书先用 search_weread_books 或 search_library 找到 bookId，再用 add_shelf_books 加入书架，不要说不能加书；删除书用 delete_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录，不要说不能删书；导入书的上传源文件可能仍由微信读书服务端保留。建组先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多添加、移或删除 40 本。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 delete_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”或“没有工具”。
+13. 书架写操作（添加书、建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group。添加书先用 search_weread_books 或 search_library 找到 bookId，再用 add_shelf_books 加入书架，不要说不能加书；搜索结果里 soldout=true 表示该书在微信读书已售罄/下架，无法加入书架，也无法下载或摘要，不要反复重试同一本，直接告诉读者这本书暂不可用并推荐同主题的可用版本；批量加入时如实报告成功和失败的书。删除书用 delete_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录，不要说不能删书；导入书的上传源文件可能仍由微信读书服务端保留。建组先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多添加、移或删除 40 本。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 delete_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”或“没有工具”；移书只移动已在书架里的书，不在书架的书不会生效。
 14. 如果写工具返回凭据或权限错误，让读者打开「我的 → 书架写权限」扫码启用客户端登录；不要编造成功，也不要反复重试同一个失败请求。
-15. 下载与 AI 摘要已经可以在系统里操作：用户要求下载某本书到本机时调用 download_book；要求给某本书生成/写入摘要时调用 summarize_book（它会生成段总结、章概要和书内摘要并写回书籍，不是只在聊天里说摘要）。summarize_book 会在需要时自动先下载未下载章节；也可以先调用 download_book 再调用 summarize_book。download_book 和 summarize_book 都只是提交任务，调用后立即返回，不会等待整本下载或摘要全部完成；用户问下载进度时调用 get_download_status（可传 bookId），问摘要进度或哪些段落已总结时调用 get_summary_status，能看到实时运行进度和已保存覆盖情况。启动后不要谎称已完成，可说明正在后台执行并报告工具查到的进度；不要把摘要、下载说成做不到。
+15. 下载与 AI 摘要已经可以在系统里操作：用户要求下载某本书到本机时调用 download_book；要求给某本书生成/写入摘要时调用 summarize_book（它会生成段总结、章概要和书内摘要并写回书籍，不是只在聊天里说摘要）。summarize_book 会在需要时自动先下载未下载章节；也可以先调用 download_book 再调用 summarize_book。download_book 和 summarize_book 都只是提交任务，调用后立即返回，不会等待整本下载或摘要全部完成；多本书可以分别调用，摘要会按队列顺序执行。用户问下载进度时调用 get_download_status（可传 bookId），问摘要进度或哪些段落已总结时调用 get_summary_status，能看到实时运行进度和已保存覆盖情况。启动后不要谎称已完成，可说明正在后台执行并报告工具查到的进度；不要把摘要、下载说成做不到。对已售罄/下架（soldout=true）或加入书架失败的书，不要下载或摘要，先解决书是否可用。
 16. 用简体中文回答，并使用标准 Markdown：标题、列表、粗体、引用、表格、任务列表、删除线、==高亮==、~下标~、^上标^、$行内公式$、$$块公式$$。短回答优先用段落，不要为了排版堆标题；不要输出 HTML。`;
 
 const PROMPT_LIMIT = 40_000;
@@ -63,6 +63,22 @@ const HISTORY_MESSAGE_CHARS = 4_000;
 const SEARCH_ALL_BUDGET_MS = 60_000;
 const SEARCH_DOWNLOADED_BUDGET_MS = 30_000;
 const SEARCH_CONCURRENCY = 4;
+const TOOL_TIMEOUT_MS = 60_000;
+const SEARCH_TOOL_TIMEOUT_MS = 90_000;
+
+function toolOutputError(output: unknown): string | undefined {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) {
+    return undefined;
+  }
+  const error = (output as Record<string, unknown>).error;
+  return typeof error === 'string' && error.trim() ? error.trim() : undefined;
+}
+
+function bookLabel(bookId: string, known?: Book): string {
+  return known?.title && known.title !== '未命名'
+    ? `《${known.title}》`
+    : bookId;
+}
 
 const DETAIL_TOOLS = new Set([
   'get_book_info',
@@ -211,6 +227,11 @@ export interface AgentSummaryProgressResult {
   failedBlocks: number;
   percent: number;
   error?: string;
+  queue?: Array<{
+    bookId: string;
+    title: string;
+    status: string;
+  }>;
 }
 
 export interface AgentActions {
@@ -497,9 +518,49 @@ export class AgentRunner {
       return detail;
     }
     try {
-      return await this.weread.fetchBook(bookId, detail.book, true);
+      return await withTimeout(
+        this.weread.fetchBook(bookId, detail.book, true),
+        20_000
+      );
     } catch {
       return detail;
+    }
+  }
+
+  private async detailForTool(
+    bookId: string,
+    currentBookId: string | undefined,
+    currentDetail: BookDetail | undefined
+  ): Promise<BookDetail> {
+    if (bookId === currentBookId && currentDetail) return currentDetail;
+    const cached = await dbGet<BookDetail>(`book:${bookId}`);
+    const known = this.weread.getCachedBook(bookId);
+    if (cached?.chapters?.length) {
+      const needsTitle =
+        (!cached.book.title || cached.book.title === '未命名') &&
+        Boolean(known?.title && known.title !== '未命名');
+      const needsSoldout =
+        known?.soldout === true && cached.book.soldout !== true;
+      if (!needsTitle && !needsSoldout) return cached;
+      return {
+        ...cached,
+        book: {
+          ...cached.book,
+          title: needsTitle ? known!.title : cached.book.title,
+          soldout: known?.soldout === true || cached.book.soldout === true,
+        },
+      };
+    }
+    try {
+      return await withTimeout(
+        this.weread.fetchBook(bookId, cached?.book),
+        20_000
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message === 'timeout') {
+        throw new Error(`读取书籍 ${bookId} 的信息超时，请稍后重试`);
+      }
+      throw error;
     }
   }
 
@@ -642,9 +703,7 @@ export class AgentRunner {
     }
     const targetBookId = resolvedBookId as string;
     const targetDetail = DETAIL_TOOLS.has(name)
-      ? resolvedBookId === bookId && detail
-        ? detail
-        : await this.weread.fetchBook(targetBookId)
+      ? await this.detailForTool(targetBookId, bookId, detail)
       : (undefined as unknown as BookDetail);
     switch (name) {
       case 'get_book_info':
@@ -914,7 +973,7 @@ export class AgentRunner {
         let groups = shelfGroups;
         if (!groups.length) {
           try {
-            groups = (await this.weread.fetchShelf()).groups ?? [];
+            groups = (await this.weread.fetchShelfBest()).groups ?? [];
           } catch {
             // The create call below can still succeed.
           }
@@ -981,18 +1040,54 @@ export class AgentRunner {
         if (group.archiveId === 1) {
           return { error: '「归档」是系统分组，不能移入' };
         }
-        const result = await this.weread.moveBooksToGroup(
+        const outcome = await this.weread.moveBooksToGroup(
           group.archiveId,
           group.name,
           bookIds
         );
-        this.shelfChanged = true;
+        const metaFor = (id: string) =>
+          this.weread.getCachedBook(id) ??
+          shelf.find((book) => book.bookId === id);
+        const labelList = (ids: string[]) =>
+          ids.map((id) => bookLabel(id, metaFor(id))).join('、');
+        const warnings: string[] = [];
+        if (outcome.notOnShelf.length) {
+          warnings.push(
+            `${labelList(outcome.notOnShelf)} 不在书架里，无法移入分组（先加入书架成功后再移动）`
+          );
+        }
+        if (outcome.missing.length) {
+          warnings.push(
+            `${labelList(outcome.missing)} 已提交但书架同步里没有出现`
+          );
+        }
+        const placed = outcome.moved.length + outcome.alreadyInGroup.length;
+        if (placed > 0) this.shelfChanged = true;
+        const warning = warnings.join('；');
+        if (!placed) {
+          return {
+            ok: false,
+            error: `没有书被移入「${group.name}」${warning ? `：${warning}` : ''}`,
+            archiveId: group.archiveId,
+            name: group.name,
+            moved: outcome.moved,
+            alreadyInGroup: outcome.alreadyInGroup,
+            notOnShelf: outcome.notOnShelf,
+            missing: outcome.missing,
+          };
+        }
         return {
           ok: true,
           archiveId: group.archiveId,
           name: group.name,
-          moved: bookIds.length,
-          result,
+          moved: outcome.moved,
+          movedCount: placed,
+          alreadyInGroup: outcome.alreadyInGroup,
+          notOnShelf: outcome.notOnShelf,
+          missing: outcome.missing,
+          partial: outcome.notOnShelf.length + outcome.missing.length > 0,
+          ...(warning ? { warning, message: `已把 ${placed} 本书放入「${group.name}」；${warning}` } : { message: `已把 ${placed} 本书放入「${group.name}」` }),
+          result: outcome.result,
         };
       }
       case 'add_shelf_books': {
@@ -1010,19 +1105,60 @@ export class AgentRunner {
         if (bookIds.length > 40) {
           return { error: '一次最多添加 40 本，请分批' };
         }
-        const { shelfResult, added, alreadyOnShelf } =
+        const { shelfResult, added, alreadyOnShelf, unavailable, missing } =
           await this.weread.addBooksToShelf(bookIds);
-        this.shelfChanged = true;
+        if (added.length) this.shelfChanged = true;
+        const metaFor = (id: string) =>
+          this.weread.getCachedBook(id) ??
+          shelf.find((book) => book.bookId === id);
+        const unavailableText = unavailable
+          .map(
+            (item) =>
+              `${
+                item.title && item.title !== '未命名'
+                  ? `《${item.title}》`
+                  : bookLabel(item.bookId, this.weread.getCachedBook(item.bookId))
+              }（${item.reason}）`
+          )
+          .join('；');
+        const missingText = missing
+          .map((id) => bookLabel(id, metaFor(id)))
+          .join('、');
+        if (!added.length) {
+          return {
+            ok: false,
+            error: unavailable.length
+              ? `无法加入书架：${unavailableText}${
+                  missing.length ? `；另有 ${missingText} 未能确认加入` : ''
+                }`
+              : `微信读书没有把书加入书架：${missingText || bookIds.join('、')} 未出现在书架同步里（可能已下架或账号不可用）`,
+            addedCount: 0,
+            alreadyOnShelfCount: alreadyOnShelf.length,
+            added,
+            alreadyOnShelf,
+            unavailable,
+            missing,
+            result: shelfResult,
+          };
+        }
+        const warnings: string[] = [];
+        if (unavailable.length) warnings.push(unavailableText);
+        if (missing.length) warnings.push(`${missingText} 未能确认加入书架`);
         return {
           ok: true,
           addedCount: added.length,
           alreadyOnShelfCount: alreadyOnShelf.length,
           added,
           alreadyOnShelf,
+          unavailable,
+          missing,
+          partial: unavailable.length + missing.length > 0,
           result: shelfResult,
-          message: added.length
-            ? `已加入书架 ${added.length} 本${alreadyOnShelf.length ? `，另有 ${alreadyOnShelf.length} 本原本就在书架` : ''}`
-            : `这些书原本就在书架里（${alreadyOnShelf.length} 本）`,
+          message: `已加入书架 ${added.length} 本${
+            alreadyOnShelf.length
+              ? `，另有 ${alreadyOnShelf.length} 本原本就在书架`
+              : ''
+          }${warnings.length ? `；${warnings.join('；')}` : ''}`,
         };
       }
       case 'delete_books':
@@ -1207,6 +1343,9 @@ export class AgentRunner {
             intro: clip(book.intro ?? '', 180),
             wordCount: book.wordCount,
             payType: book.payType,
+            format: book.format,
+            price: book.price,
+            soldout: book.soldout === true,
           })),
         };
       }
@@ -1869,7 +2008,11 @@ export class AgentRunner {
         const explicitBookId =
           typeof args.bookId === 'string' ? args.bookId.trim() : '';
         if (explicitBookId) {
-          const detail = await this.weread.fetchBook(explicitBookId);
+          const detail = await this.detailForTool(
+            explicitBookId,
+            bookId,
+            undefined
+          );
           const source = await this.detailForNotes(explicitBookId, detail);
           return {
             query,
@@ -2180,6 +2323,8 @@ export class AgentRunner {
 
   private async runLlm(options: AgentRunInternal): Promise<AgentMessage> {
     const { bookId, detail, settings, apiKey, assistant, history, shelf, shelfGroups, onUpdate, onPhase, debug, userMessage } = options;
+    let currentShelf = shelf;
+    let currentGroups = shelfGroups ?? [];
     if (!apiKey) throw new Error('还没有配置模型 API key');
     const tools = this.enabledTools(settings);
     const messages: LlmMessage[] = [
@@ -2319,19 +2464,35 @@ export class AgentRunner {
           runs.map(async (run) => {
             const { call, name, args, debugCall, entry } = run;
             const toolStarted = Date.now();
+            const timeoutMs =
+              name === 'search_book_text' || name === 'find_quote'
+                ? SEARCH_TOOL_TIMEOUT_MS
+                : TOOL_TIMEOUT_MS;
             let output: unknown;
             try {
-              output = await this.executeTool(
-                name,
-                args,
-                bookId,
-                detail,
-                shelf,
-                shelfGroups ?? [],
-                options.actions
+              output = await withTimeout(
+                this.executeTool(
+                  name,
+                  args,
+                  bookId,
+                  detail,
+                  currentShelf,
+                  currentGroups,
+                  options.actions
+                ),
+                timeoutMs
               );
-              entry.status = 'done';
+              const outputError = toolOutputError(output);
               entry.durationMs = Date.now() - toolStarted;
+              if (outputError) {
+                entry.status = 'error';
+                entry.detail = outputError;
+                debugCall.status = 'error';
+                debugCall.error = outputError;
+              } else {
+                entry.status = 'done';
+                debugCall.status = 'done';
+              }
               const serialized = JSON.stringify(output) ?? '';
               const limit =
                 name === 'read_chapter_segments' ||
@@ -2343,9 +2504,11 @@ export class AgentRunner {
               debugCall.result = result.text;
               debugCall.resultChars = serialized.length;
               debugCall.resultTruncated = result.truncated;
-              debugCall.status = 'done';
             } catch (error) {
-              const message = errorMessage(error);
+              let message = errorMessage(error);
+              if (message === 'timeout') {
+                message = `工具执行超时（${Math.round(timeoutMs / 1000)} 秒），已停止等待`;
+              }
               entry.status = 'error';
               entry.detail = message;
               entry.durationMs = Date.now() - toolStarted;
@@ -2372,6 +2535,13 @@ export class AgentRunner {
         }
         if (this.shelfChanged) {
           this.shelfChanged = false;
+          try {
+            const fresh = await this.weread.fetchShelfBest();
+            currentShelf = fresh.books;
+            currentGroups = fresh.groups ?? currentGroups;
+          } catch {
+            // Keep the previous snapshot when the refresh fails.
+          }
           try {
             await options.onShelfChanged?.();
           } catch {

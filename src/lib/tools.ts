@@ -107,7 +107,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'get_shelf_groups',
     label: '书架分组',
     description:
-      '读取微信读书书架的分组/文件夹（archive）。不带 archiveId 时返回所有分组和每组书数；带 archiveId 时返回该组书籍列表（分页）。只读，不支持创建、移动或删除分组。archiveId=1 是系统「归档」分组。',
+      '读取微信读书书架的分组/文件夹（archive）。不带 archiveId 时返回所有分组和每组书数；带 archiveId 时返回该组书籍列表（分页）。archiveId=1 是系统「归档」分组。建组、移书、删组请直接调用对应的书架写工具。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -126,7 +126,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'get_shelf_categories',
     label: '书架分类统计',
     description:
-      '按微信读书分类统计书架：总书数、已分组/未分组数量、每个分类的书数和代表书名。用于回答书架构成、制定分组方案；只读，不创建或移动分组。',
+      '按微信读书分类统计书架：总书数、已分组/未分组数量、每个分类的书数和代表书名。用于回答书架构成、制定分组方案；需要建组、移书或从书架删除书时直接调用对应的书架写工具。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -159,7 +159,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'move_books_to_group',
     label: '移动书籍到分组',
     description:
-      '把一批书移动到指定微信读书书架分组。用 archiveId 或 groupName 指定目标组；bookIds 最多 40 本。createIfMissing=true 时目标组不存在会先创建。只移动书，不删除书。',
+      '把一批书移动到指定微信读书书架分组。用 archiveId 或 groupName 指定目标组；bookIds 最多 40 本。createIfMissing=true 时目标组不存在会先创建。只移动书，不删除书；只移动已在书架里的书，不在书架的书会跳过并在结果里列出。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -184,7 +184,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'add_shelf_books',
     label: '添加书籍到书架',
     description:
-      '把一本或多本书加入读者的微信读书书架。可以先用 search_weread_books 在微信读书全站搜索书名找到 bookId，再调用本工具；已经在书架里的书会自动跳过。传 bookIds，一次最多 40 本。添加成功后会刷新书架。需要已启用客户端写权限。',
+      '把一本或多本书加入读者的微信读书书架。可以先用 search_weread_books 在微信读书全站搜索书名找到 bookId，再调用本工具；已经在书架里的书会自动跳过。传 bookIds，一次最多 40 本。搜索结果里 soldout=true 表示该书已售罄/下架，无法加入书架，不要尝试。添加结果会分别返回成功加入（added）和不可用/未加入（unavailable/missing）的书，添加成功后会刷新书架。需要已启用客户端写权限。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -264,7 +264,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'search_weread_books',
     label: '微信读书搜书',
     description:
-      '在微信读书全站搜索电子书，返回 bookId、书名、作者、评分、分类和简介。用于找书，不要求书已经在读者书架里。拿到 bookId 后可用 get_book_info / get_chapters / read_chapter_segments 继续查看。',
+      '在微信读书全站搜索电子书，返回 bookId、书名、作者、评分、分类、简介、价格和 soldout（是否已售罄/下架）。用于找书，不要求书已经在读者书架里。soldout=true 的书无法加入书架、下载或生成摘要，不要选它，改推荐其他可用版本。拿到 bookId 后可用 get_book_info / get_chapters / read_chapter_segments 继续查看。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -473,7 +473,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'download_book',
     label: '下载全书到本机',
     description:
-      '提交下载任务，把指定书籍的全部章节下载并缓存到本机，供离线阅读和后续摘要使用。调用后会立即返回（正在下载或排队中），不会等待整本下载完成；用 get_download_status 查看实时进度。如果已在下载会复用现有任务；bookId 可以来自书架或 search_weread_books。',
+      '提交下载任务，把指定书籍的全部章节下载并缓存到本机，供离线阅读和后续摘要使用。调用后会立即返回（正在下载或排队中），不会等待整本下载完成；用 get_download_status 查看实时进度。如果已在下载会复用现有任务；bookId 可以来自书架或 search_weread_books。已售罄/下架（soldout=true）的书无法下载。',
     group: '阅读',
     defaultEnabled: true,
     parameters: {
@@ -501,7 +501,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'summarize_book',
     label: '生成全书摘要',
     description:
-      '提交 AI 全书摘要任务：生成段总结、章概要和书内摘要并写回书籍（不是只在聊天里回答），调用后立即返回，不等待摘要全部完成。如果章节尚未下载会先提交下载并自动在下载完成后开始摘要；需要已配置模型 API Key。默认跳过已生成且未变化的段落，regenerate=true 会重新生成覆盖旧摘要。用 get_summary_status 查看实时进度，用 get_download_status 查看前置下载进度。',
+      '提交 AI 全书摘要任务：生成段总结、章概要和书内摘要并写回书籍（不是只在聊天里回答），调用后立即返回，不等待全部完成。可以连续为多本书提交，摘要会按队列顺序执行。如果章节尚未下载会先提交下载并自动在下载完成后开始摘要；需要已配置模型 API Key。已售罄/下架（soldout=true）的书无法摘要。默认跳过已生成且未变化的段落，regenerate=true 会重新生成覆盖旧摘要。用 get_summary_status 查看实时进度，用 get_download_status 查看前置下载进度。',
     group: '阅读',
     defaultEnabled: true,
     parameters: {
