@@ -184,7 +184,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'add_shelf_books',
     label: '添加书籍到书架',
     description:
-      '把一本或多本书加入读者的微信读书书架。可以先用 search_weread_books 在微信读书全站搜索书名找到 bookId，再调用本工具；已经在书架里的书会自动跳过。传 bookIds，一次最多 40 本。搜索结果里 soldout=true 表示该书已售罄/下架，无法加入书架，不要尝试。添加结果会分别返回成功加入（added）和不可用/未加入（unavailable/missing）的书，添加成功后会刷新书架。需要已启用客户端写权限。',
+      '把一本或多本书加入读者的微信读书书架。可以先用 search_weread_books 在微信读书全站搜索书名找到 bookId，不确定是否下架时先用 check_book_availability 检查，再调用本工具；已经在书架里的书会自动跳过。传 bookIds，一次最多 40 本。搜索结果里 soldout=true 或 check_book_availability 返回 status=soldout 表示该书已售罄/下架，无法加入书架，不要尝试。添加结果会分别返回成功加入（added）和不可用/未加入（unavailable/missing）的书，添加成功后会刷新书架。需要已启用客户端写权限。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -264,7 +264,7 @@ export const TOOL_META: ToolMeta[] = [
     name: 'search_weread_books',
     label: '微信读书搜书',
     description:
-      '在微信读书全站搜索电子书，返回 bookId、书名、作者、评分、分类、简介、价格和 soldout（是否已售罄/下架）。用于找书，不要求书已经在读者书架里。soldout=true 的书无法加入书架、下载或生成摘要，不要选它，改推荐其他可用版本。拿到 bookId 后可用 get_book_info / get_chapters / read_chapter_segments 继续查看。',
+      '在微信读书全站搜索电子书，返回 bookId、书名、作者、评分、分类、简介、价格、soldout（是否已售罄/下架）和 available（是否可用）。用于找书，不要求书已经在读者书架里。soldout=true 的书无法加入书架、下载或生成摘要，不要选它，改推荐其他可用版本。不确定某本是否下架时用 check_book_availability 检查；拿到 bookId 后可用 get_book_info / get_chapters / read_chapter_segments 继续查看。',
     group: '检索',
     defaultEnabled: true,
     parameters: {
@@ -274,6 +274,40 @@ export const TOOL_META: ToolMeta[] = [
         limit: { type: 'number', description: '最多返回多少本，默认 10，最多 20' },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'check_book_availability',
+    label: '检查书籍是否下架',
+    description:
+      '检查一本或多本微信读书电子书是否已售罄/下架（soldout），也可以按书名/作者查询候选书的可售状态。传 bookIds（最多 20 本）可检查指定书；传 query 可搜索候选书并标出每本是 available 还是 soldout。返回每本书的 status（available/soldout/unknown）、available、soldout、是否已在书架 onShelf、来源 source、原因 reason，以及同书名可用版本 alternatives（当原书已下架时）。推荐书单、把书加入书架、下载或生成摘要前，如果不确定是否下架，先用本工具检查；status=soldout 的书不要尝试加入书架、下载或摘要。',
+    group: '检索',
+    defaultEnabled: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        bookIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要检查的 bookId 列表，最多 20 本',
+        },
+        bookId: {
+          type: 'string',
+          description: '只检查一本书时可直接传单个 bookId',
+        },
+        query: {
+          type: 'string',
+          description: '可选：按书名、作者或关键词搜索候选书并检查可售状态',
+        },
+        title: {
+          type: 'string',
+          description: '可选：bookId 对应的书名提示，用于在详情缺少 soldout 时辅助检索',
+        },
+        limit: {
+          type: 'number',
+          description: '传 query 时最多检查多少本候选书，默认 8，最多 20',
+        },
+      },
     },
   },
   {

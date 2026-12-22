@@ -329,6 +329,54 @@ function ToolResult({ call }: { call: AgentDebugCall }) {
     );
   }
 
+  if (call.name === 'check_book_availability' && Array.isArray(parsed.books)) {
+    return (
+      <View style={styles.bookResultWrap}>
+        <Text style={styles.muted}>
+          检查 {parsed.checked ?? parsed.books.length} 本 · 可用{' '}
+          {parsed.availableCount ?? 0} 本 · 已售罄/下架{' '}
+          {parsed.soldoutCount ?? 0} 本
+          {parsed.unknownCount ? ` · 无法确认 ${parsed.unknownCount} 本` : ''}
+        </Text>
+        {parsed.books.map((book: any) => (
+          <View key={book.bookId} style={styles.bookResult}>
+            <Text style={styles.bookResultTitle} selectable>
+              {book.title ?? book.bookId}
+            </Text>
+            <Text style={styles.bookResultMeta} selectable>
+              {book.author ?? '未知作者'}
+              {book.rating !== undefined ? ` · ${book.rating}%` : ''} ·{' '}
+              {book.status === 'available'
+                ? '可用'
+                : book.status === 'soldout'
+                  ? '已售罄/下架'
+                  : '无法确认'}
+              {book.onShelf ? ' · 在书架' : ''}
+            </Text>
+            {book.reason ? (
+              <Text style={styles.muted} selectable>
+                {book.reason}
+              </Text>
+            ) : null}
+            {Array.isArray(book.alternatives) && book.alternatives.length ? (
+              <Text style={styles.muted} selectable>
+                可替代版本：
+                {book.alternatives
+                  .map((alt: any) => alt.title ?? alt.bookId)
+                  .join('、')}
+              </Text>
+            ) : null}
+          </View>
+        ))}
+        {parsed.message ? (
+          <Text style={styles.muted} selectable>
+            {parsed.message}
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+
   if (Array.isArray(parsed.books)) {
     return (
       <View style={styles.bookResultWrap}>
@@ -345,9 +393,15 @@ function ToolResult({ call }: { call: AgentDebugCall }) {
               {book.author}
               {book.progress !== undefined ? ` · ${book.progress}%` : ''}
               {book.rating !== undefined ? ` · ${book.rating}%` : ''}
+              {book.soldout ? ' · 已售罄/下架' : ''}
             </Text>
           </View>
         ))}
+        {parsed.message ? (
+          <Text style={styles.muted} selectable>
+            {parsed.message}
+          </Text>
+        ) : null}
       </View>
     );
   }

@@ -27,7 +27,7 @@ import { chat, type LlmMessage, type LlmResult, type LlmTool } from './llm';
 import { isSummaryTarget, segmentChapter } from './segment';
 import { TOOL_META } from './tools';
 import { searchWeb } from './webSearch';
-import type { WereadClient } from './weread';
+import type { BookAvailability, WereadClient } from './weread';
 
 export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 
@@ -44,9 +44,9 @@ export const SYSTEM_PROMPT = `你是 WeRead，一个中文阅读助手。
 8. 如果读者问“帮我整理笔记”，按主题归类，不要按时间流水账。
 9. 如果读者问“给我问题”，问题要能直接带到阅读里，不要泛泛而谈。
 10. 需要更多材料时调用工具；不要凭空猜测。可以按需连续调用工具，不限次数，直到资料足够回答；互不依赖的工具调用可以放在同一轮同时发起（应用会并发执行），有先后依赖的工具必须等上一步成功后再调用（例如先 search_weread_books / add_shelf_books 再加书或移书，先 download_book 完成后再 summarize_book），资料足够后直接给出最终回答。
-11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。
+11. 可以用 list_shelf_books 分页浏览书架，用 get_shelf_categories 看分类构成和代表书，用 search_weread_books 搜微信读书全站，用 check_book_availability 检查一本/多本或一组候选书是否已售罄下架（传 bookIds/bookId 或 query；soldout=true 时返回 available=false 和原因），用 web_search 查外部资料；用 get_book_info / get_chapters / read_chapter_segments 查看书籍信息、目录和逐段正文（含图片路径）。搜到书后先看 soldout/available：soldout=true 的书不要推荐、加入书架、下载或摘要；不确定时先调用 check_book_availability，若书已售罄就告知读者并优先推荐 available=true 的其他结果。推荐书单或加入书架前把不可用书排除掉，不要对同一本下架书反复重试工具。
 12. 书内找原句优先 search_book_text / find_quote；看段落前后用 get_chapter_context；检查总结覆盖用 get_summary_status；读后复盘用 get_book_digest；跨书找笔记用 search_all_notes；搜索笔记用 search_notes / list_notes；对比热门划线用 compare_highlights；导出笔记用 export_notes。首页「分析」页的数据用 get_reading_overview；首页「笔记」页的笔记总览、书单和具体笔记用 get_notes_overview / list_notebooks / list_notes。
-13. 书架写操作（添加书、建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group。添加书先用 search_weread_books 或 search_library 找到 bookId，再用 add_shelf_books 加入书架，不要说不能加书；搜索结果里 soldout=true 表示该书在微信读书已售罄/下架，无法加入书架，也无法下载或摘要，不要反复重试同一本，直接告诉读者这本书暂不可用并推荐同主题的可用版本；批量加入时如实报告成功和失败的书。删除书用 delete_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录，不要说不能删书；导入书的上传源文件可能仍由微信读书服务端保留。建组先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多添加、移或删除 40 本。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 delete_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”或“没有工具”；移书只移动已在书架里的书，不在书架的书不会生效。
+13. 书架写操作（添加书、建组、移书、删组、删除书并清理记录）已经可用：用户明确要求时直接调用 add_shelf_books / delete_books / create_shelf_group / move_books_to_group / delete_shelf_group。添加书先用 search_weread_books 或 search_library 找到 bookId，再用 add_shelf_books 加入书架，不要说不能加书；搜索结果里 soldout=true（或 check_book_availability 返回 status=soldout）表示该书在微信读书已售罄/下架，无法加入书架，也无法下载或摘要，不要反复重试同一本，直接告诉读者这本书暂不可用并推荐同主题的可用版本；批量加入时如实报告成功和失败的书。删除书用 delete_books：它会自动把书移出书架，并清理相关划线与笔记、书签、想法/书评、阅读记录/阅读状态、浏览记录以及本机缓存，不需要读者手动删记录，不要说不能删书；导入书的上传源文件可能仍由微信读书服务端保留。建组先用 get_shelf_groups 确认分组，用 list_shelf_books / search_library 确认 bookId；一次最多添加、移或删除 40 本。如果读者要求连同分组里的书一起删除，先用 get_shelf_groups 查组内 bookIds，再用 delete_books 移除这些书，最后删除分组。删除非空分组要先说明书默认会保留在书架，并在用户确认后传 force=true。写成功后按工具返回确认，不要再说“不能写”或“没有工具”；移书只移动已在书架里的书，不在书架的书不会生效。
 14. 如果写工具返回凭据或权限错误，让读者打开「我的 → 书架写权限」扫码启用客户端登录；不要编造成功，也不要反复重试同一个失败请求。
 15. 下载与 AI 摘要已经可以在系统里操作：用户要求下载某本书到本机时调用 download_book；要求给某本书生成/写入摘要时调用 summarize_book（它会生成段总结、章概要和书内摘要并写回书籍，不是只在聊天里说摘要）。summarize_book 会在需要时自动先下载未下载章节；也可以先调用 download_book 再调用 summarize_book。download_book 和 summarize_book 都只是提交任务，调用后立即返回，不会等待整本下载或摘要全部完成；多本书可以分别调用，摘要会按队列顺序执行。用户问下载进度时调用 get_download_status（可传 bookId），问摘要进度或哪些段落已总结时调用 get_summary_status，能看到实时运行进度和已保存覆盖情况。启动后不要谎称已完成，可说明正在后台执行并报告工具查到的进度；不要把摘要、下载说成做不到。对已售罄/下架（soldout=true）或加入书架失败的书，不要下载或摘要，先解决书是否可用。
 16. 用简体中文回答，并使用标准 Markdown：标题、列表、粗体、引用、表格、任务列表、删除线、==高亮==、~下标~、^上标^、$行内公式$、$$块公式$$。短回答优先用段落，不要为了排版堆标题；不要输出 HTML。`;
@@ -1330,9 +1330,13 @@ export class AgentRunner {
         if (!query) return { error: 'query 不能为空' };
         const limit = Math.max(1, Math.min(20, Number(args.limit) || 10));
         const books = await this.weread.searchBooks(query, limit);
+        const availableCount = books.filter((book) => book.soldout !== true).length;
+        const soldoutCount = books.length - availableCount;
         return {
           query,
           count: books.length,
+          availableCount,
+          soldoutCount,
           books: books.map((book) => ({
             bookId: book.bookId,
             title: book.title,
@@ -1346,7 +1350,104 @@ export class AgentRunner {
             format: book.format,
             price: book.price,
             soldout: book.soldout === true,
+            available: book.soldout !== true,
           })),
+          ...(soldoutCount
+            ? {
+                message: `搜索到 ${books.length} 本，其中 ${soldoutCount} 本已售罄/下架（soldout=true），不要加入书架、下载或摘要；优先选择 available=true 的书。可以用 check_book_availability 进一步检查某个 bookId 或按书名筛选候选书。`,
+              }
+            : {}),
+        };
+      }
+      case 'check_book_availability': {
+        const rawIds = Array.isArray(args.bookIds)
+          ? args.bookIds
+          : args.bookId !== undefined && args.bookId !== null
+            ? [args.bookId]
+            : [];
+        const bookIds = [
+          ...new Set(rawIds.map((id) => String(id).trim()).filter(Boolean)),
+        ];
+        if (bookIds.length > 20) {
+          return { error: '一次最多检查 20 本，请分批' };
+        }
+        const query = String(args.query ?? '').trim();
+        const title =
+          typeof args.title === 'string' ? args.title.trim() : '';
+        if (!bookIds.length && !query) {
+          return { error: '请传 bookIds/bookId，或传 query（书名/作者关键词）' };
+        }
+        const checks: BookAvailability[] = [];
+        if (bookIds.length) {
+          const results = await Promise.all(
+            bookIds.map((bookId) =>
+              this.weread.checkBookAvailability(bookId, {
+                title: title || undefined,
+              })
+            )
+          );
+          checks.push(...results);
+        }
+        if (query) {
+          const limit = Math.max(
+            1,
+            Math.min(20, Math.floor(Number(args.limit) || 8))
+          );
+          const books = await this.weread.searchBooks(query, limit);
+          for (const book of books) {
+            if (checks.some((item) => item.bookId === book.bookId)) continue;
+            checks.push({
+              bookId: book.bookId,
+              title: book.title,
+              author: book.author,
+              rating: book.rating,
+              price: book.price,
+              payType: book.payType,
+              format: book.format,
+              status: book.soldout === true ? 'soldout' : 'available',
+              available: book.soldout !== true,
+              soldout: book.soldout === true,
+              onShelf: shelf.some((item) => item.bookId === book.bookId),
+              source: 'search',
+              reason:
+                book.soldout === true
+                  ? '微信读书搜索结果显示已售罄/下架，无法加入书架、下载或摘要'
+                  : '微信读书搜索结果显示该书可售，可以加入书架、下载或摘要',
+            });
+          }
+        }
+        const availableCount = checks.filter(
+          (item) => item.status === 'available'
+        ).length;
+        const soldoutCount = checks.filter(
+          (item) => item.status === 'soldout'
+        ).length;
+        const unknownCount = checks.filter(
+          (item) => item.status === 'unknown'
+        ).length;
+        return {
+          checked: checks.length,
+          ...(bookIds.length ? { bookIds } : {}),
+          ...(query ? { query } : {}),
+          availableCount,
+          soldoutCount,
+          unknownCount,
+          books: checks,
+          ...(soldoutCount
+            ? {
+                message: `有 ${soldoutCount} 本已售罄/下架（status=soldout），不要加入书架、下载或摘要${
+                  availableCount ? `；${availableCount} 本可用` : ''
+                }${
+                  unknownCount ? `；${unknownCount} 本暂时无法确认` : ''
+                }。`,
+              }
+            : availableCount
+              ? {
+                  message: `${availableCount} 本确认可用${
+                    unknownCount ? `，${unknownCount} 本暂时无法确认` : ''
+                  }。`,
+                }
+              : { message: '没有确认可用的书。' }),
         };
       }
       case 'web_search': {

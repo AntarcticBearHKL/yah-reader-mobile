@@ -95,6 +95,31 @@ export type ShelfBookCleanupResult = {
   errors: string[];
 };
 
+export interface BookAvailabilityAlternative {
+  bookId: string;
+  title: string;
+  author: string;
+  rating?: number;
+  price?: number;
+}
+
+export interface BookAvailability {
+  bookId: string;
+  title?: string;
+  author?: string;
+  rating?: number;
+  price?: number;
+  payType?: number;
+  format?: string;
+  status: 'available' | 'soldout' | 'unknown';
+  available: boolean;
+  soldout: boolean;
+  onShelf: boolean;
+  source: 'shelf' | 'search' | 'client-info' | 'web-info' | 'none';
+  reason: string;
+  alternatives?: BookAvailabilityAlternative[];
+}
+
 function rec(value: unknown): Json {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Json)
@@ -117,6 +142,26 @@ function num(value: unknown): number | undefined {
 
 function boolOne(value: unknown): boolean {
   return value === 1 || value === true || value === '1';
+}
+
+function normalizeTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[（(【\[].*?[）)】\]]/g, '')
+    .replace(/[\s:：,，.。·\-—_]/g, '');
+}
+
+function normalizeTitleMatch(
+  candidateTitle: string | undefined,
+  referenceTitle: string | undefined
+): boolean {
+  const candidate = normalizeTitle(candidateTitle ?? '');
+  const reference = normalizeTitle(referenceTitle ?? '');
+  return Boolean(
+    reference.length >= 2 &&
+      candidate &&
+      (candidate.includes(reference) || reference.includes(candidate))
+  );
 }
 
 async function mapWithConcurrency<T, R>(
@@ -308,6 +353,11 @@ export class WereadClient {
   private clientLoginError = '';
   private webRenewPromise: Promise<boolean> | null = null;
   private bookMetaCache = new Map<string, Book>();
+  private soldoutMap = new Map<
+    string,
+    { soldout: boolean; source: BookAvailability['source'] }
+  >();
+  private shelfBookIds = new Set<string>();
   private readonly hooks: WereadClientHooks;
 
   constructor(
@@ -322,10 +372,14 @@ export class WereadClient {
     for (const book of books) {
       if (!book?.bookId) continue;
       const previous = this.bookMetaCache.get(book.bookId);
+      const explicitSoldout = this.soldoutMap.get(book.bookId)?.soldout;
       const merged: Book = {
         ...previous,
         ...book,
-        soldout: book.soldout === true || previous?.soldout === true,
+        soldout:
+          explicitSoldout === true ||
+          (explicitSoldout === undefined &&
+            (book.soldout === true || previous?.soldout === true)),
       };
       if (previous?.title && previous.title !== '未命名' && (!book.title || book.title === '未命名')) {
         merged.title = previous.title;
@@ -339,6 +393,247 @@ export class WereadClient {
 
   getCachedBook(bookId: string): Book | undefined {
     return this.bookMetaCache.get(bookId);
+  }
+
+  private noteSoldoutFromRaw(
+    bookId: string,
+    raw: unknown,
+    source: BookAvailability['source']
+  ): boolean | undefined {
+    const root = rec(raw);
+    const candidates = [
+      root,
+      rec(root.bookInfo),
+      rec(root.book),
+      rec(root.info),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate || typeof candidate !== 'object') continue;
+      const key = ['soldout', 'soldOut', 'isSoldout', 'isSoldOut'].find(
+        (name) => Object.prototype.hasOwnProperty.call(candidate, name)
+      );
+      if (key) {
+        const soldout = boolOne(candidate[key]);
+        this.soldoutMap.set(bookId, { soldout, source });
+        return soldout;
+      }
+    }
+    return undefined;
+  }
+
+  private searchQueriesForTitle(title?: string): string[] {
+    const clean = title?.trim();
+    if (!clean || clean === '未命名') return [];
+    const stripped = clean.replace(/[（(【\[].*?[）)】\]]/g, '').trim();
+    const head = clean.split(/[：:]/)[0].trim();
+    return [...new Set([clean, stripped, head, normalizeTitle(clean)])]
+      .filter((query) => query.length >= 2)
+      .slice(0, 4);
+  }
+
+  private async findAvailableEditions(
+    bookId: string,
+    title?: string
+  ): Promise<BookAvailabilityAlternative[]> {
+    for (const query of this.searchQueriesForTitle(title)) {
+      const results = (await this.safe(() => this.searchBooks(query, 20))) ?? [];
+      const alternatives = results
+        .filter(
+          (book) =>
+            book.bookId !== bookId &&
+            book.soldout !== true &&
+            normalizeTitleMatch(book.title, title)
+        )
+        .slice(0, 3)
+        .map((book) => ({
+          bookId: book.bookId,
+          title: book.title,
+          author: book.author,
+          rating: book.rating,
+          price: book.price,
+        }));
+      if (alternatives.length) return alternatives;
+    }
+    return [];
+  }
+
+  async checkBookAvailability(
+    bookId: string,
+    options: { title?: string } = {}
+  ): Promise<BookAvailability> {
+    const id = bookId.trim();
+    if (!id) {
+      return {
+        bookId: '',
+        status: 'unknown',
+        available: false,
+        soldout: false,
+        onShelf: false,
+        source: 'none',
+        reason: 'bookId 不能为空',
+      };
+    }
+    const onShelf = this.shelfBookIds.has(id);
+    let meta = this.bookMetaCache.get(id);
+    const base = (
+      patch: Partial<BookAvailability> & {
+        status: BookAvailability['status'];
+        source: BookAvailability['source'];
+        reason: string;
+      }
+    ): BookAvailability => ({
+      bookId: id,
+      title:
+        (meta?.title && meta.title !== '未命名' ? meta.title : undefined) ??
+        (options.title?.trim() || undefined),
+      author:
+        meta?.author && meta.author !== '未知作者'
+          ? meta.author
+          : undefined,
+      rating: meta?.rating,
+      price: meta?.price,
+      payType: meta?.payType,
+      format: meta?.format,
+      available: false,
+      soldout: false,
+      onShelf,
+      ...patch,
+    });
+
+    if (onShelf) {
+      return base({
+        status: 'available',
+        available: true,
+        soldout: false,
+        source: 'shelf',
+        reason: '已在书架中，可以直接阅读、下载或生成摘要',
+      });
+    }
+
+    let known = this.soldoutMap.get(id);
+    if (known) {
+      const alternatives =
+        known.soldout === true
+          ? await this.findAvailableEditions(id, meta?.title ?? options.title)
+          : [];
+      return base({
+        status: known.soldout ? 'soldout' : 'available',
+        available: !known.soldout,
+        soldout: known.soldout,
+        source: known.source,
+        reason: known.soldout
+          ? '微信读书显示已售罄/下架，无法加入书架、下载或摘要'
+          : '微信读书显示该书可售，可以加入书架、下载或摘要',
+        ...(alternatives.length ? { alternatives } : {}),
+      });
+    }
+
+    // 1) Mobile client book info (it usually contains soldout and works even
+    //    when the web reader session is unavailable).
+    const clientBook = await this.safe(() => this.fetchClientBookInfo(id));
+    if (clientBook) {
+      meta = this.bookMetaCache.get(id) ?? clientBook;
+    }
+    known = this.soldoutMap.get(id);
+    if (known) {
+      const alternatives =
+        known.soldout === true
+          ? await this.findAvailableEditions(id, meta?.title ?? options.title)
+          : [];
+      return base({
+        status: known.soldout ? 'soldout' : 'available',
+        available: !known.soldout,
+        soldout: known.soldout,
+        source: known.source,
+        reason: known.soldout
+          ? '微信读书显示已售罄/下架，无法加入书架、下载或摘要'
+          : '微信读书显示该书可售，可以加入书架、下载或摘要',
+        ...(alternatives.length ? { alternatives } : {}),
+      });
+    }
+
+    // 2) Web book info.
+    const webInfo = await this.safe(() =>
+      this.webGet('/web/book/info', { bookId: id })
+    );
+    if (webInfo) {
+      this.noteSoldoutFromRaw(id, webInfo, 'web-info');
+      if (webInfo.title) {
+        this.rememberBooks([
+          mapBook({
+            ...rec(webInfo.bookInfo ?? webInfo.book ?? webInfo),
+            bookId: id,
+          }),
+        ]);
+        meta = this.bookMetaCache.get(id) ?? meta;
+      }
+      known = this.soldoutMap.get(id);
+      if (known) {
+        return base({
+          status: known.soldout ? 'soldout' : 'available',
+          available: !known.soldout,
+          soldout: known.soldout,
+          source: known.source,
+          reason: known.soldout
+            ? '微信读书显示已售罄/下架，无法加入书架、下载或摘要'
+            : '微信读书显示该书可售，可以加入书架、下载或摘要',
+        });
+      }
+    }
+
+    // 3) Search by title/author: the search index carries soldout for books
+    //    that are still listed in the store.
+    const queries = [
+      ...new Set(
+        [options.title?.trim(), meta?.title]
+          .filter((value): value is string => Boolean(value))
+          .flatMap((value) => this.searchQueriesForTitle(value))
+      ),
+    ].slice(0, 5);
+    for (const query of queries) {
+      const results = (await this.safe(() => this.searchBooks(query, 20))) ?? [];
+      const match = results.find((book) => book.bookId === id);
+      if (!match) continue;
+      meta = this.bookMetaCache.get(id) ?? match;
+      const matched = this.soldoutMap.get(id);
+      if (!matched) continue;
+      const alternatives =
+        matched.soldout === true
+          ? results
+              .filter(
+                (book) =>
+                  book.bookId !== id &&
+                  book.soldout !== true &&
+                  normalizeTitleMatch(book.title, meta?.title ?? query)
+              )
+              .slice(0, 3)
+              .map((book) => ({
+                bookId: book.bookId,
+                title: book.title,
+                author: book.author,
+                rating: book.rating,
+                price: book.price,
+              }))
+          : [];
+      return base({
+        status: matched.soldout ? 'soldout' : 'available',
+        available: !matched.soldout,
+        soldout: matched.soldout,
+        source: matched.source,
+        reason: matched.soldout
+          ? '微信读书搜索结果显示已售罄/下架，无法加入书架、下载或摘要'
+          : '微信读书搜索结果显示该书可售，可以加入书架、下载或摘要',
+        ...(alternatives.length ? { alternatives } : {}),
+      });
+    }
+
+    return base({
+      status: 'unknown',
+      source: meta ? 'client-info' : 'none',
+      reason: meta
+        ? '能读取到书籍信息，但微信读书没有返回 soldout 标记，暂时无法确认是否下架；可以直接尝试加入书架或打开阅读验证'
+        : '查询不到书籍详情，可能 bookId 无效，或微信读书客户端/网页接口暂时不可用',
+    });
   }
 
   async lookupBookMeta(bookId: string): Promise<Book | undefined> {
@@ -358,10 +653,15 @@ export class WereadClient {
       'GET',
       `/book/info?bookId=${encodeURIComponent(bookId)}`
     );
-    const raw = rec(payload?.data ?? payload);
+    const rawRoot = rec(payload?.data ?? payload);
+    this.noteSoldoutFromRaw(bookId, rawRoot, 'client-info');
+    const raw = rec(rawRoot.bookInfo ?? rawRoot.book ?? rawRoot);
     if (
       !raw ||
-      (!str(raw.title) && !str(raw.author) && str(raw.bookId) === undefined)
+      (!str(raw.title) &&
+        !str(raw.author) &&
+        str(raw.bookId) === undefined &&
+        str(raw.bookid) === undefined)
     ) {
       return null;
     }
@@ -1477,6 +1777,7 @@ export class WereadClient {
     }
     // Notebook counts are not needed for the home shelf (cover + title only).
     // Fetching them here blocked the first shelf paint for a long time.
+    this.shelfBookIds = new Set(books.map((book) => book.bookId));
     this.rememberBooks(books);
     return {
       books,
@@ -2167,6 +2468,12 @@ export class WereadClient {
     const books = arr(raw?.books)
       .map((item) => mapBook(rec(item).bookInfo ?? item))
       .filter((book) => book.bookId);
+    for (const book of books) {
+      this.soldoutMap.set(book.bookId, {
+        soldout: book.soldout === true,
+        source: 'search',
+      });
+    }
     this.rememberBooks(books);
     return books;
   }
@@ -2187,6 +2494,9 @@ export class WereadClient {
       this.safe(() => this.webGet('/web/book/getProgress', { bookId })),
     ]);
     const cachedMeta = cachedBook ?? this.bookMetaCache.get(bookId);
+    if (webInfo) {
+      this.noteSoldoutFromRaw(bookId, webInfo, 'web-info');
+    }
     let info: any = webInfo;
     if (!info?.title) {
       // The web session can expire while the mobile client token still works.
@@ -2212,6 +2522,7 @@ export class WereadClient {
     const titles = chapterTitleMap(chapterList);
 
     const mapped = mapBook(info ?? cachedMeta ?? { bookId, title: '未命名' });
+    const explicitSoldout = this.soldoutMap.get(bookId)?.soldout;
     const rawBook: Book = {
       ...cachedMeta,
       ...mapped,
@@ -2224,7 +2535,10 @@ export class WereadClient {
         mapped.author && mapped.author !== '未知作者'
           ? mapped.author
           : cachedMeta?.author ?? mapped.author,
-      soldout: mapped.soldout === true || cachedMeta?.soldout === true,
+      soldout:
+        explicitSoldout === true ||
+        (explicitSoldout === undefined &&
+          (mapped.soldout === true || cachedMeta?.soldout === true)),
     };
     const progress = mapProgress(progressRaw, titles);
     const book: Book = {
